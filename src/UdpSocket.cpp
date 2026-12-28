@@ -4,6 +4,9 @@
 #include <ws2tcpip.h>
 #include <mstcpip.h>
 using SockLen = int;
+#ifndef SIO_UDP_CONNRESET // missing from some Windows SDK setups
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>

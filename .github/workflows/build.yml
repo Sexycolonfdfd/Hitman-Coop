@@ -45,15 +45,36 @@ jobs:
           sed -i 's/^\( *\)FreelancerSeeder/\1FreelancerSeeder\n\1CoopFreelancer/' CMakeLists.txt
           grep -q CoopFreelancer CMakeLists.txt
 
+      # Keep the slow third-party libraries between builds, even failed ones.
+      - name: Restore libraries
+        id: libs
+        uses: actions/cache/restore@v4
+        with:
+          path: vcpkg-cache
+          key: libs-v1-${{ hashFiles('vcpkg.json', 'cmake/**') }}
+
       - name: Build
         shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}/vcpkg-cache
         run: |
+          New-Item -ItemType Directory -Force vcpkg-cache | Out-Null
           cmake --preset x64-Release .
+          if ($LASTEXITCODE) { exit 1 }
+          # Our mod first, reporting every error at once.
+          cmake --build _build/x64-Release --target CoopFreelancer -- -k 0
           if ($LASTEXITCODE) { exit 1 }
           cmake --build _build/x64-Release
           if ($LASTEXITCODE) { exit 1 }
           cmake --install _build/x64-Release
           if ($LASTEXITCODE) { exit 1 }
+
+      - name: Save libraries
+        if: always() && steps.libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: vcpkg-cache
+          key: ${{ steps.libs.outputs.cache-primary-key }}
 
       - name: Collect files
         shell: bash
