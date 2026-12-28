@@ -1,0 +1,71 @@
+name: Build mod
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tests/run.sh
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: lukka/get-cmake@latest
+
+      # Newest SDK code: includes the fix for game version 3.300.1.
+      - name: Get the mod SDK
+        uses: actions/checkout@v4
+        with:
+          repository: OrfeasZ/ZHMModSDK
+          ref: b88a4a39f28b64c1bdf6d66d522d990cd664c53c
+          submodules: recursive
+
+      - name: Get this mod
+        uses: actions/checkout@v4
+        with:
+          path: Mods/CoopFreelancer
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Add this mod to the SDK build
+        shell: bash
+        run: |
+          sed -i 's/^\( *\)FreelancerSeeder/\1FreelancerSeeder\n\1CoopFreelancer/' CMakeLists.txt
+          grep -q CoopFreelancer CMakeLists.txt
+
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake --preset x64-Release .
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build _build/x64-Release
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --install _build/x64-Release
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir -p dist/mods
+          find _install/x64-Release/bin -maxdepth 1 -type f ! -name '*.pdb' -exec cp {} dist/ \;
+          cp _install/x64-Release/bin/mods/CoopFreelancer.dll dist/mods/
+          cp -r _install/x64-Release/licenses dist/licenses
+          cp LICENSE dist/LICENSE
+          ls -R dist | head -40
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CoopFreelancer
+          path: dist
