@@ -8,7 +8,6 @@
 #include <cstring>
 
 #include <Glacier/ZEntity.h>
-#include <Glacier/ZObject.h>
 
 #include "CrashGuards.h"
 
@@ -45,7 +44,7 @@ bool Ready() {
 }
 
 // The entries that are whole numbers called MyMoney. (No C++ objects in here, for __try.)
-size_t Find(uint8_t** p_Out, size_t p_Room, void** p_Entity = nullptr) {
+size_t Find(uint8_t** p_Out, size_t p_Room) {
     size_t s_Found = 0;
     g_Entries = g_Named = 0;
     __try {
@@ -65,10 +64,7 @@ size_t Find(uint8_t** p_Out, size_t p_Room, void** p_Entity = nullptr) {
             ++g_Named;
             // Only the whole-number kind has this very function there.
             const auto* s_Table = *reinterpret_cast<uintptr_t**>(s_Data + c_Setting);
-            if (s_Table && s_Table[5] == g_Setter) {
-                if (p_Entity) p_Entity[s_Found] = s_It->entity;
-                p_Out[s_Found++] = s_Data;
-            }
+            if (s_Table && s_Table[5] == g_Setter) p_Out[s_Found++] = s_Data;
         }
     }
     __except (1) { return 0; }
@@ -91,9 +87,8 @@ int Money::Get() {
 
 bool Money::Set(int p_Amount) {
     uint8_t* s_Found[16];
-    void* s_Entity[16];
     if (p_Amount < 0 || p_Amount > c_Most || !Ready()) return false;
-    const size_t s_Count = Find(s_Found, 16, s_Entity);
+    const size_t s_Count = Find(s_Found, 16);
     bool s_Done = s_Count > 0;
     for (size_t i = 0; i < s_Count; ++i) {
         // A value is either sent to the server as it changes, or later with the others. The first one is
@@ -102,13 +97,6 @@ bool Money::Set(int p_Amount) {
         if (i == 0) s_Found[i][c_Save] = 1;
         if (!Call(s_Found[i], p_Amount)) s_Done = false;
         s_Found[i][c_Save] = s_Kind;
-    }
-    // The amount the player sees and spends is a copy, handed out on this pin when the level loads. Without
-    // this the old copy stayed in use (12000 was set, and giving up a campaign halved the old amount).
-    for (size_t i = 0; s_Done && i < s_Count; ++i) {
-        ZEntityRef s_Ref;
-        s_Ref.m_pObj = static_cast<decltype(s_Ref.m_pObj)>(s_Entity[i]);
-        s_Ref.SignalOutputPin("OnValue", ZObjectRef::From(static_cast<int32_t>(p_Amount)));
     }
     return s_Done;
 }

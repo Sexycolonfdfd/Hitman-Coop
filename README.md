@@ -1,10 +1,10 @@
-# CoopFreelancer v1.3
+# CoopFreelancer v1.4
 
 A two-player mod for HITMAN World of Assassination Freelancer (Steam, Windows).
 
 **Based on [HITMAN Co-op by Jordan Rodrigues](https://github.com/JordanRodrigues021/hitman-coop), which is its sync engine.** CoopFreelancer is a different mod: it is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.
 
-**Status: early test build.** Linking, the shared campaign, shared people, pausing (photos too), what is in a player's hands, and going from mission to safehouse and back worked in the real game (v0.1 to v0.9). v1.0 added the trainer and v1.3 fixes setting your Freelancer money; neither has been confirmed in the real game yet.
+**Status: early test build.** Linking, the shared campaign, shared people, pausing (photos too), what is in a player's hands, and going from mission to safehouse and back worked in the real game (v0.1 to v0.9). Setting your Freelancer money works from the next mission on (v1.2). v1.4 shows your partner in 47's own suits, which has not been run in the real game yet.
 
 ## What's ours
 
@@ -26,7 +26,6 @@ A two-player mod for HITMAN World of Assassination Freelancer (Steam, Windows).
 - Go into a level **after** the host does, so your game loads their version of it.
 - Restarting a level is not shared.
 - With "Pause together" off, people your partner's game is running stand still while they are paused.
-- If your partner wears one of 47's own suits, they show in a local outfit instead.
 - A civilian your partner kills may count against you too. "Don't count partner's kills against me" is an experimental fix.
 - Money, mastery and gear are each player's own.
 

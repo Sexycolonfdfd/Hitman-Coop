@@ -2994,19 +2994,57 @@ void SdkWorld::ApplyPartnerOutfit() {
 
     std::vector<ZRuntimeResourceID> s_Original;
 
-    const bool s_UseHero = s_ActorType->m_pInterfaceRef && s_HeroType->m_pInterfaceRef;
+    // Changed for CoopFreelancer: the partner wears one of 47's suits, and the stand-in is dressed as a
+    // local for the game's AI (see StandInOutfit). Only the clothes themselves are taken from the suit, the
+    // way 47's version of a disguise is below, so it looks like them and is still an NPC to the game.
+    ZRuntimeResourceID s_Suit {};
+    bool s_WearsSuit = false;
+
+    if (s_Use.repositoryId != m_PartnerOutfit.repositoryId && s_ActorType->m_pInterfaceRef) {
+        const auto* s_OwnRef = FindOutfitKit(m_PartnerOutfit.repositoryId);
+        const auto* s_Own = s_OwnRef ? s_OwnRef->m_pInterfaceRef : nullptr;
+        const size_t s_Set = m_PartnerOutfit.charset > 0 ? static_cast<size_t>(m_PartnerOutfit.charset) : 0;
+
+        if (s_Own && s_Set < s_Own->m_aCharSets.size() && s_Own->m_aCharSets[s_Set].m_pInterfaceRef) {
+            const auto& s_OwnHero = s_Own->m_aCharSets[s_Set].m_pInterfaceRef->m_aCharacters[static_cast<size_t>(ECharSetCharacterType::ECSCT_HeroA)];
+
+            if (s_OwnHero.m_pInterfaceRef && s_OwnHero.m_pInterfaceRef->m_aVariations.size() > 0) {
+                const auto& s_All = s_OwnHero.m_pInterfaceRef->m_aVariations;
+                const size_t s_Wanted = m_PartnerOutfit.variation > 0 ? static_cast<size_t>(m_PartnerOutfit.variation) : 0;
+                const auto* s_One = s_All[s_Wanted < s_All.size() ? s_Wanted : 0].m_pInterfaceRef;
+
+                if (s_One && s_One->m_Outfit.GetID() != 0 && s_One->m_Outfit != ZRuntimeResourceID {}) {
+                    s_Suit = s_One->m_Outfit;
+                    s_WearsSuit = true;
+                }
+            }
+        }
+
+        if (m_Trace)
+            m_Trace("partner: " + m_PartnerOutfit.repositoryId + (s_WearsSuit ? " worn over the local outfit" : " has no clothes to take here: shown in the local outfit"));
+    }
+
+    const bool s_UseHero = s_ActorType->m_pInterfaceRef && (s_WearsSuit || s_HeroType->m_pInterfaceRef);
 
     if (s_UseHero) {
         auto& s_ActorVariations = s_ActorType->m_pInterfaceRef->m_aVariations;
-        const auto& s_HeroVariations = s_HeroType->m_pInterfaceRef->m_aVariations;
-        const size_t s_Count = std::min(s_ActorVariations.size(), s_HeroVariations.size());
 
         for (const auto& s_Variation : s_ActorVariations)
             s_Original.push_back(s_Variation.m_pInterfaceRef ? s_Variation.m_pInterfaceRef->m_Outfit : ZRuntimeResourceID {});
 
-        for (size_t i = 0; i < s_Count; ++i) {
-            if (s_ActorVariations[i].m_pInterfaceRef && s_HeroVariations[i].m_pInterfaceRef)
-                s_ActorVariations[i].m_pInterfaceRef->m_Outfit = s_HeroVariations[i].m_pInterfaceRef->m_Outfit;
+        if (s_WearsSuit) {
+            for (auto& s_Variation : s_ActorVariations)
+                if (s_Variation.m_pInterfaceRef)
+                    s_Variation.m_pInterfaceRef->m_Outfit = s_Suit;
+        }
+        else {
+            const auto& s_HeroVariations = s_HeroType->m_pInterfaceRef->m_aVariations;
+            const size_t s_Count = std::min(s_ActorVariations.size(), s_HeroVariations.size());
+
+            for (size_t i = 0; i < s_Count; ++i) {
+                if (s_ActorVariations[i].m_pInterfaceRef && s_HeroVariations[i].m_pInterfaceRef)
+                    s_ActorVariations[i].m_pInterfaceRef->m_Outfit = s_HeroVariations[i].m_pInterfaceRef->m_Outfit;
+            }
         }
     }
 
@@ -3023,7 +3061,7 @@ void SdkWorld::ApplyPartnerOutfit() {
 
     // A player looked for 47 in his suit and took the stand-in for one of the crowd: told once a
     // mission.
-    if (m_HasPartnerOutfit && s_Use.repositoryId != m_PartnerOutfit.repositoryId && !m_ToldCivilianStandIn) {
+    if (m_HasPartnerOutfit && !s_WearsSuit && s_Use.repositoryId != m_PartnerOutfit.repositoryId && !m_ToldCivilianStandIn) {
         m_ToldCivilianStandIn = true;
         Notify(m_PartnerName + " is in one of 47's suits: here they show in a local outfit with 47's face. Their purple marker "
             "shows who they are.");
