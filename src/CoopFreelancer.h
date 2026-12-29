@@ -132,7 +132,8 @@ private:
     ZActor* m_KillAsked = nullptr;
     bool m_KillAll = false, m_GoToPartner = false;
     bool m_ShowTrainer = false;
-    int m_Money = -1, m_MoneyTyped = 10000, m_MoneyAsked = -1; // -1: not loaded, nothing asked
+    int m_Money = -1, m_MoneyTyped = 10000, m_MoneyAsked = -1, m_MoneyKept = -1; // -1: not loaded, nothing asked, nothing to keep
+    bool m_InSafehouse = false;
     double m_MoneyAt = 0;
     std::string m_MoneyNote, m_MoneySeen;
 

@@ -1209,6 +1209,9 @@ SdkWorld::Spawn SdkWorld::SpawnPartner(const coop::Transform& p_Xf) {
     if (!m_HasPartnerOutfit)
         m_PartnerOutfit = s_Outfit;
 
+    m_OutfitApplied = nullptr;
+    m_OutfitTries = m_OutfitRedone = 0;
+    m_OutfitCheckAt = m_Now + 1.5;
     ApplyPartnerOutfit();
 
     if (!m_HasPartnerOutfit && !m_ToldCivilianStandIn) {
@@ -1638,8 +1641,15 @@ bool SdkWorld::GetLocalVictim(uint64_t& p_Id, coop::Transform& p_Xf, coop::Pose&
     if (PoseHook::TakeSourcePose(s_Fresh, 1))
         m_VictimBones = std::move(s_Fresh);
 
-    if (m_VictimBones.size() < 2)
-        return false;
+    // Changed for CoopFreelancer: a limp body plays no animation, so there is often no pose to read: a drag
+    // was then not told at all, and each player had to drag their own copy. A body's pose isn't used on the
+    // other side (it follows limp), only where it is.
+    if (m_VictimBones.size() < 2) {
+        if (!ActorDown(m_LocalVictim))
+            return false;
+
+        m_VictimBones.assign(2, PoseHook::Bone { { 0.f, 0.f, 0.f, 1.f }, { 0.f, 0.f, 0.f, 1.f } });
+    }
 
     ZEntityRef s_Ref;
     m_LocalVictim->GetID(s_Ref);
@@ -2044,6 +2054,7 @@ void SdkWorld::ShowRemotePose(const coop::Pose& p_Pose) {
         m_RemoteBones[1].pos[2] = p_Pose.pelvisPos.z;
     }
 
+    CheckPartnerOutfit();
     CheckPartnerSkeleton();
 
     // Posed once its skeleton is matched to 47's (half a second after it appears or changes
@@ -2882,6 +2893,12 @@ void SdkWorld::HideRemoteAvatar() {
 void SdkWorld::SetRemoteOutfit(const coop::OutfitDesc& p_Outfit) {
     m_PartnerOutfit = p_Outfit;
     m_HasPartnerOutfit = true;
+    m_OutfitApplied = nullptr;
+    m_OutfitTries = m_OutfitRedone = 0;
+    m_OutfitCheckAt = m_Now + 1.0;
+
+    if (m_Trace)
+        m_Trace("partner: now in " + p_Outfit.repositoryId + " (" + std::to_string(p_Outfit.charset) + "/" + std::to_string(p_Outfit.variation) + ")");
 
     if (m_PartnerActor)
         ApplyPartnerOutfit();
@@ -2967,6 +2984,10 @@ void SdkWorld::ApplyPartnerOutfit() {
 
     if (!s_KitPtr) {
         Logger::Warn("[HitmanCoop] Partner outfit {} is not known here.", s_Use.repositoryId);
+
+        if (m_Trace && m_OutfitTries <= 1)
+            m_Trace("partner: their outfit " + s_Use.repositoryId + " isn't in this game (yet)");
+
         m_StandInWears += " (partner's " + s_Use.repositoryId + " not known here)";
         return;
     }
@@ -3058,6 +3079,11 @@ void SdkWorld::ApplyPartnerOutfit() {
 
     Functions::ZActor_SetOutfit->Call(m_PartnerActor, s_KitRef, s_Use.charset, s_Variation, false);
     m_StandInWears = s_Use.repositoryId;
+    m_OutfitApplied = s_Kit;
+
+    if (m_Trace && !s_WearsSuit)
+        m_Trace("partner: dressed in " + s_Use.repositoryId + " (" + std::to_string(s_Use.charset) + "/" + std::to_string(s_Variation) +
+            (s_UseHero ? ", 47's version" : ", no version of 47's") + ")");
 
     // A player looked for 47 in his suit and took the stand-in for one of the crowd: told once a
     // mission.
@@ -3090,6 +3116,31 @@ void SdkWorld::ResetPartnerRig(double p_CheckIn) {
     m_BoneMap.clear();
     PoseHook::SetTargetMap({});
     PoseHook::SetTargetMask({});
+}
+
+// Changed for CoopFreelancer: the partner's outfit is checked for a while after it changed, and put on again
+// if it isn't what the character wears (not in this game yet, or the game dressed it in something else).
+void SdkWorld::CheckPartnerOutfit() {
+    if (!m_PartnerActor || !m_HasPartnerOutfit || m_OutfitTries >= 8 || m_Now < m_OutfitCheckAt)
+        return;
+
+    m_OutfitCheckAt = m_Now + 1.5;
+    ++m_OutfitTries;
+
+    if (m_OutfitApplied) {
+        ZGlobalOutfitKit* s_On = m_PartnerActor->m_rOutfit.m_pInterfaceRef;
+
+        // Dressing hides it for a moment, so again twice at most.
+        if (s_On == m_OutfitApplied || (s_On && OutfitKitToRepositoryId(s_On) == m_StandInWears) || m_OutfitRedone >= 2)
+            return;
+
+        ++m_OutfitRedone;
+    }
+
+    if (m_Trace)
+        m_Trace("partner: outfit isn't on, putting it on again (" + std::to_string(m_OutfitTries) + ")");
+
+    ApplyPartnerOutfit();
 }
 
 void SdkWorld::CheckPartnerSkeleton() {
@@ -4339,6 +4390,162 @@ constexpr uint32_t c_PullBones = 12;     // the ragdoll's main bones (pelvis, sp
 constexpr float c_PullGain = 3.f;        // push per bone for each m/s of speed wanted, at 60 fps
 }
 
+// Changed for CoopFreelancer. The pull above goes through the real physics, so a body caught on every wall,
+// railing and step between the two places, slid across the floor for seconds, and often never got there.
+// The ragdoll's own physics parts can be put somewhere directly, though (3.300.1, read in the game's push
+// function: handler +0xA8 the active ragdoll, +0x68 its rig, +0x08 the list of parts, each with a
+// SetPosition that places the real physics body and wakes it).
+namespace {
+constexpr size_t c_MaxParts = 64;
+
+// Under SEH, so without objects of its own. The parts, 0 if there is no active ragdoll.
+size_t RagdollParts(ZRagdollHandler* p_Ragdoll, IPhysicsObject** p_Out) {
+    __try {
+        if (!p_Ragdoll)
+            return 0;
+
+        const auto* s_Active = *reinterpret_cast<uint8_t**>(reinterpret_cast<uint8_t*>(p_Ragdoll) + 0xA8);
+
+        if (!s_Active || !s_Active[0x30])
+            return 0;
+
+        auto* s_Rig = *reinterpret_cast<uint8_t* const*>(s_Active + 0x68);
+
+        if (!s_Rig)
+            return 0;
+
+        const uint64_t s_Capacity = *reinterpret_cast<uint64_t*>(s_Rig + 0x18);
+        const bool s_Few = (s_Capacity >> 62) & 1;
+        auto** s_Begin = s_Few ? reinterpret_cast<IPhysicsObject**>(s_Rig + 0x08) : *reinterpret_cast<IPhysicsObject***>(s_Rig + 0x08);
+        const size_t s_Count = s_Few ? static_cast<size_t>(s_Capacity & 0xFF)
+                                     : static_cast<size_t>(*reinterpret_cast<IPhysicsObject***>(s_Rig + 0x10) - s_Begin);
+
+        if (!s_Begin || s_Count == 0 || s_Count > c_MaxParts)
+            return 0;
+
+        size_t s_Found = 0;
+
+        for (size_t i = 0; i < s_Count; ++i) {
+            // Only parts that are in the physics world (+0x30, as the game's own push checks).
+            if (s_Begin[i] && *reinterpret_cast<void**>(reinterpret_cast<uint8_t*>(s_Begin[i]) + 0x30))
+                p_Out[s_Found++] = s_Begin[i];
+        }
+
+        return s_Found;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// Where a part is now, as last placed (+0x90, what the game's own GetTransform gives).
+bool PartPosition(IPhysicsObject* p_Part, float* p_Out) {
+    __try {
+        std::memcpy(p_Out, reinterpret_cast<uint8_t*>(p_Part) + 0x90, 3 * sizeof(float));
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// All parts by the same step, so the body keeps its shape.
+bool StepParts(IPhysicsObject** p_Parts, size_t p_Count, float p_X, float p_Y, float p_Z) {
+    __try {
+        for (size_t i = 0; i < p_Count; ++i) {
+            alignas(16) float s_At[4];
+            std::memcpy(s_At, reinterpret_cast<uint8_t*>(p_Parts[i]) + 0x90, sizeof(s_At));
+            s_At[0] += p_X;
+            s_At[1] += p_Y;
+            s_At[2] += p_Z;
+            p_Parts[i]->SetPosition(*reinterpret_cast<const float4*>(s_At));
+        }
+
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+}
+
+bool SdkWorld::PlaceBody(MovedBody& p_Body, const coop::Transform& p_Is, float p_Dt) {
+    if (m_PlaceFails >= 3 || p_Dt <= 0.f)
+        return false;
+
+    IPhysicsObject* s_Parts[c_MaxParts];
+    const size_t s_Count = RagdollParts(p_Body.actor->m_pRagdollHandler, s_Parts);
+    float s_First[3];
+
+    if (s_Count == 0 || !PartPosition(s_Parts[0], s_First))
+        return false;
+
+    // The character's own place follows its parts a frame or more later: the way left is measured from the
+    // first part, by how it lies from the character while nothing is being moved.
+    if (!p_Body.hasPart || m_Now - p_Body.placedAt > 0.5) {
+        p_Body.part = { s_First[0] - p_Is.pos.x, s_First[1] - p_Is.pos.y, s_First[2] - p_Is.pos.z };
+        p_Body.hasPart = true;
+    }
+
+    const coop::Vec3 s_Goal = p_Body.want.pos + p_Body.part;
+    coop::Vec3 s_Step = { s_Goal.x - s_First[0], s_Goal.y - s_First[1], s_Goal.z - s_First[2] };
+    const float s_Far = std::sqrt(s_Step.x * s_Step.x + s_Step.y * s_Step.y + s_Step.z * s_Step.z);
+
+    // Did it work? The character must have come along a while after its parts were placed.
+    if (p_Body.placedAt > 0.0 && !p_Body.checked && m_Now - p_Body.placedAt > 0.4) {
+        p_Body.checked = true;
+        const bool s_Came = coop::Distance(p_Is.pos, p_Body.placedTo) < 1.f + 0.5f * p_Body.placedFar;
+
+        if (!s_Came)
+            ++m_PlaceFails;
+        else
+            m_PlaceFails = 0;
+
+        if (m_Trace && (!s_Came || !m_PlaceTold)) {
+            m_PlaceTold = m_PlaceTold || s_Came;
+            m_Trace(std::string("body: ") + p_Body.actor->m_sActorName.c_str() + (s_Came ? " placed directly, and it came along" : " placed directly, but didn't come along"));
+        }
+    }
+
+    if (p_Body.stage == MovedBody::Held) {
+        // Follows the partner's hands: smoothly while near, at once when far behind.
+        if (s_Far < 0.05f)
+            return true;
+
+        if (s_Far < 3.f)
+            s_Step = s_Step * (1.f - std::exp(-p_Dt / 0.07f));
+    }
+    else {
+        // Let go of, or fallen elsewhere: put there once, then left to settle by itself.
+        // (Twice at most: one that won't stay there isn't thrown about.)
+        if (s_Far < 0.3f || p_Body.places >= 2 || (p_Body.placedAt > 0.0 && m_Now - p_Body.placedAt < 1.0))
+            return true;
+
+        ++p_Body.places;
+
+        s_Step.z += 0.04f; // not into the floor
+    }
+
+    if (!StepParts(s_Parts, s_Count, s_Step.x, s_Step.y, s_Step.z)) {
+        m_PlaceFails = 3;
+
+        if (m_Trace)
+            m_Trace("body: the game faulted placing a body, pulled as before from now on");
+
+        return false;
+    }
+
+    if (p_Body.checked || p_Body.placedAt <= 0.0) {
+        p_Body.checked = false;
+        p_Body.placedFar = s_Far;
+    }
+
+    p_Body.placedAt = m_Now;
+    p_Body.placedTo = p_Body.want.pos;
+    p_Body.vel = {};
+    return true;
+}
+
 bool SdkWorld::CanMoveBodies() const {
     return m_BodyMoveMode != 2 && !m_BodiesStuck && Functions::ZRagdollHandler_ApplyImpulseOnRagdoll->Exists();
 }
@@ -4374,6 +4581,12 @@ float SdkWorld::PullBody(MovedBody& p_Body, float p_Dt) {
         s_Target = s_Target + s_Lead;
     }
 
+    if (p_Body.stage != MovedBody::Waiting && PlaceBody(p_Body, s_Is, p_Dt)) {
+        p_Body.placed = true;
+        return coop::Distance(s_Is.pos, p_Body.want.pos);
+    }
+
+    p_Body.placed = false;
     const coop::Vec3 s_Err = s_Target - s_Is.pos;
     const float s_Flat = std::sqrt(s_Err.x * s_Err.x + s_Err.y * s_Err.y);
     const float s_Off = coop::Distance(s_Is.pos, p_Body.want.pos);
@@ -4602,7 +4815,7 @@ void SdkWorld::UpdateMovedBodies() {
             s_Body.bestOff = s_Off;
             s_Body.progressAt = m_Now;
         }
-        else if (m_Now - s_Body.since > 1.5 && m_Now - s_Body.progressAt > 1.0 && s_Off > 0.8f && s_Speed < 0.15f && s_Body.hops < 2 &&
+        else if (!s_Body.placed && m_Now - s_Body.since > 1.5 && m_Now - s_Body.progressAt > 1.0 && s_Off > 0.8f && s_Speed < 0.15f && s_Body.hops < 2 &&
             m_Now >= s_Body.hopUntil + 1.0) {
             s_Body.hopUntil = m_Now + 0.12;
             s_Body.progressAt = m_Now;

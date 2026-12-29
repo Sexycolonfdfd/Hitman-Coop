@@ -380,8 +380,17 @@ public:
         float bestOff = 1e9f;
         double progressAt = 0.0, hopUntil = -1.0;
         int hops = 0, tries = 0;
+        // Changed for CoopFreelancer: placed directly (see PlaceBody).
+        bool placed = false, hasPart = false, checked = false;
+        coop::Vec3 part {}, placedTo {};
+        double placedAt = -1.0;
+        float placedFar = 0.f;
+        int places = 0;
     };
     std::unordered_map<uint64_t, MovedBody> m_MovedBodies;
+    int m_PlaceFails = 0; // 3: placing doesn't work here, pulled instead
+    bool m_PlaceTold = false;
+    bool PlaceBody(MovedBody& p_Body, const coop::Transform& p_Is, float p_Dt);
     // Test: 0 as it should, 2 hidden as before (moved bodies hidden, drags not followed).
     int m_BodyMoveMode = 0;
     bool m_BodiesStuck = false;
@@ -623,6 +632,10 @@ private:
     coop::OutfitDesc StandInOutfit(const coop::OutfitDesc& p_Wanted);
     ZTemplateEntityFactory* PartnerTemplate(bool& p_Failed);
     void ApplyPartnerOutfit();
+    void CheckPartnerOutfit();
+    const void* m_OutfitApplied = nullptr;
+    int m_OutfitTries = 0, m_OutfitRedone = 0;
+    double m_OutfitCheckAt = 0.0;
     ZActor* FindNpc(uint64_t p_Id) const;
     ZActor* NearestNpc(float* p_Distance) const;
     std::string OutfitKitToRepositoryId(ZGlobalOutfitKit* p_Kit) const;

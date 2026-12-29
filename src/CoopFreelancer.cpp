@@ -349,6 +349,7 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnLoadScene, ZEntitySceneContext* th,
 
     // Each player's safehouse is their own. It is passed on as if it were a menu, so nothing in it is
     // shared; or, when the player asks for it, as a level where the partner is only seen walking around.
+    m_InSafehouse = s_Safehouse;
     const bool s_Together = s_Safehouse && m_SafehouseTogether;
     m_World.SetOnlyPeople(s_Together);
     if (s_Safehouse) s_Scene = { s_Together ? "assembly:/_pro/scenes/missions/snug/together.entity" : "assembly:/_pro/scenes/frontend/safehouse.entity", {}, "" };
@@ -370,6 +371,7 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th
     m_Targets.clear();
     m_KillAsked = nullptr;
     m_Manager = nullptr;
+    m_MoneyKept = -1;
     m_UsedRoll.reset();
     m_World.OnSceneCleared();
     return HookResult<void>(HookAction::Continue());
@@ -540,20 +542,29 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnTryOpenMenu, ZGameUIManagerEntity* 
 void CoopFreelancer::UpdateMoney(double p_Now) {
     if (!m_PrivateServer) { // never on the official servers
         m_Money = -1;
-        m_MoneyAsked = -1;
+        m_MoneyAsked = m_MoneyKept = -1;
         return;
     }
     if (m_MoneyAsked >= 0) {
         const int s_Before = Money::Get();
         const bool s_Done = s_Before >= 0 && Money::Set(m_MoneyAsked);
         CoopLog::Info("trainer", "money: " + std::to_string(s_Before) + " -> " + std::to_string(m_MoneyAsked) + (s_Done ? "" : " FAILED"));
-        m_MoneyNote = s_Done ? "Done." : "That didn't work. Try it in the safehouse.";
+        if (s_Done && m_InSafehouse) m_MoneyKept = m_MoneyAsked; // in a mission it is spent and earned
+        m_MoneyNote = s_Done ? "Done. It shows from your next mission." : "That didn't work. Try it in the safehouse.";
         m_MoneyAsked = -1;
         m_MoneyAt = 0;
     }
     if (p_Now - m_MoneyAt >= 0.5) {
         m_MoneyAt = p_Now;
         m_Money = Money::Get();
+        // The safehouse itself still counts with the old amount until the next level, and giving up a campaign
+        // there writes that back: ours again.
+        if (m_MoneyKept >= 0 && m_Money >= 0 && m_Money != m_MoneyKept) {
+            const bool s_Done = Money::Set(m_MoneyKept);
+            CoopLog::Info("trainer", "money: the safehouse put " + std::to_string(m_Money) + " back, " + std::to_string(m_MoneyKept) + (s_Done ? " again" : " FAILED"));
+            if (s_Done) m_Money = m_MoneyKept;
+            else m_MoneyKept = -1;
+        }
         // Told once each time it changes, so a log shows why the amount isn't there.
         if (std::string s_Seen = Money::Describe(); s_Seen != m_MoneySeen) {
             CoopLog::Info("trainer", "money: " + s_Seen);

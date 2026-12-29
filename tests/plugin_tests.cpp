@@ -101,6 +101,8 @@ int main() {
     // Money: only when the game has it loaded, once per ask, never with the lock closed
     { auto& m = b.mod; m.m_MoneyAsked = 500; run(.05); CHECK(Money::has == -1 && m.m_MoneyAsked == -1 && m.m_Money == -1);
       Money::has = 100; run(.6); CHECK(m.m_Money == 100); m.m_MoneyAsked = 5000; run(.05); CHECK(Money::has == 5000 && m.m_Money == 5000 && m.m_MoneyAsked == -1);
+      m.m_InSafehouse = true; m.m_MoneyAsked = 9000; run(.05); CHECK(Money::has == 9000); Money::has = 50; run(.6); CHECK(Money::has == 9000); // given up a campaign
+      b.mod.m_MoneyKept = -1; m.m_InSafehouse = false; m.m_MoneyAsked = 5000; run(.05); Money::has = 4000; run(.6); CHECK(Money::has == 4000); Money::has = 5000; // spent in a mission
       m.m_PrivateServer = false; m.m_MoneyAsked = 7; m.UpdateMoney(1e9); CHECK(Money::has == 5000 && m.m_Money == -1 && m.m_MoneyAsked == -1); m.m_PrivateServer = true;
       m.m_ShowTrainer = true; run(.6); m.OnDrawUI(true); m.m_ShowTrainer = false; }
 

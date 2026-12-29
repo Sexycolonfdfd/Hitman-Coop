@@ -24,6 +24,8 @@ All are unchanged except `SdkWorld.cpp` and `SdkWorld.h` (changed for CoopFreela
   longer needed, not destroyed while the level runs: the game still held one.
 - The stand-in is deleted together with its level: it isn't the level's, and came along into the next.
 - In one of 47's suits, the partner shows in that suit: the stand-in stays dressed as a local for the game's AI, and wears the suit's clothes.
+- Bodies are placed directly instead of pushed there through the physics, and a drag is told even when the body plays no animation.
+- The partner's outfit is checked after a change, and put on again if needed.
 - A level can be marked as each player's own (the safehouse): the partner is seen in it, nothing else is shared.
 - One more guard in the game: someone in a guard's outfit who was never in an AI group's list of guards
   isn't taken out of it (the stand-in, after a change of disguise).

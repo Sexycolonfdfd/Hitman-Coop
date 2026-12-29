@@ -1241,6 +1241,7 @@ void Session::UpdateOutfit() {
     if (!m_HasLocalOutfitSent || s_Outfit != m_LastSentOutfit) {
         m_Conn->SendReliable(MsgType::Outfit, Encode(MsgOutfit { s_Outfit }));
         m_LastSentOutfit = s_Outfit;
+        Log(LogLevel::Info, "sync", "our outfit told to the partner: %s (%d/%d)", s_Outfit.repositoryId.c_str(), static_cast<int>(s_Outfit.charset), static_cast<int>(s_Outfit.variation)); // changed for CoopFreelancer
         m_HasLocalOutfitSent = true;
     }
 }
