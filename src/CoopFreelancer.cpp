@@ -486,6 +486,26 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnTryOpenMenu, ZGameUIManagerEntity* 
 // --- Every frame, on the game thread ----------------------------------------
 
 // Only in a level (not the safehouse or menus), and only while the safety lock is open.
+void CoopFreelancer::UpdateMoney(double p_Now) {
+    if (!m_PrivateServer) { // never on the official servers
+        m_Money = -1;
+        m_MoneyAsked = -1;
+        return;
+    }
+    if (m_MoneyAsked >= 0) {
+        const int s_Before = Money::Get();
+        const bool s_Done = s_Before >= 0 && Money::Set(m_MoneyAsked);
+        CoopLog::Info("trainer", "money: " + std::to_string(s_Before) + " -> " + std::to_string(m_MoneyAsked) + (s_Done ? "" : " FAILED"));
+        m_MoneyNote = s_Done ? "Done." : "That didn't work. Try it in the safehouse.";
+        m_MoneyAsked = -1;
+        m_MoneyAt = 0;
+    }
+    if (p_Now - m_MoneyAt >= 0.5) {
+        m_MoneyAt = p_Now;
+        m_Money = Money::Get();
+    }
+}
+
 void CoopFreelancer::UpdateTrainer(double p_Now) {
     m_TrainerOn = m_PrivateServer && m_World.IsInScene() && !m_World.OnlyPeople();
     if (!m_TrainerOn) {
@@ -542,7 +562,18 @@ void CoopFreelancer::DrawTrainer() {
             Tick("See targets through walls", m_Trainer.showTargets);
             ImGui::Separator();
 
-            if (!m_TrainerOn) ImGui::TextWrapped("Starts working once you're in a mission.");
+            // Works in the safehouse too, unlike the rest.
+            if (m_Money < 0) ImGui::TextWrapped("Freelancer money: go to your safehouse to change it.");
+            else {
+                ImGui::Text("Freelancer money: %d", m_Money);
+                ImGui::InputInt("New amount", &m_MoneyTyped, 1000);
+                m_MoneyTyped = std::clamp(m_MoneyTyped, 0, Money::c_Most);
+                if (ImGui::Button("Set money")) m_MoneyAsked = m_MoneyTyped;
+                if (!m_MoneyNote.empty()) { ImGui::SameLine(); ImGui::TextUnformatted(m_MoneyNote.c_str()); }
+            }
+            ImGui::Separator();
+
+            if (!m_TrainerOn) ImGui::TextWrapped("The rest starts working once you're in a mission.");
             else {
                 if (ImGui::Button("Go to partner")) m_GoToPartner = true;
                 ImGui::Separator();
@@ -642,6 +673,7 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     const bool s_JustEntered = m_World.UpdateSceneState();
     if (s_JustEntered) m_Tally.Reset();
     UpdateTrainer(s_Now);
+    UpdateMoney(s_Now);
 
     if (!m_PrivateServer) { // locked: nothing below runs on the official servers
         if (m_Session) Stop("The game left the private server");

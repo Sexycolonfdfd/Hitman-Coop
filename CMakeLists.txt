@@ -9,6 +9,8 @@ add_library(CoopFreelancer SHARED
         src/CodeSocket.cpp
         src/CodeSocket.h
         src/Trainer.cpp
+        src/Money.cpp
+        src/Money.h
         src/Trainer.h
         ${ENGINE}/SdkWorld.cpp
         ${ENGINE}/CrashGuards.cpp

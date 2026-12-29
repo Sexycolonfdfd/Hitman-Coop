@@ -19,6 +19,7 @@
 #include <FakeEngine.h>
 #else
 #include "SdkWorld.h"
+#include "Money.h"
 #include "Trainer.h"
 #include "coop/GameEvents.h"
 #include "coop/Session.h"
@@ -68,6 +69,7 @@ private:
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnRecoil, ZHM5WeaponRecoilController* th, const TEntityRef<ZHM5ItemWeapon>& p_Weapon);
 
     void UpdateTrainer(double p_Now);
+    void UpdateMoney(double p_Now);
     void DrawTrainer();
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);
     void Start(bool p_Host);
@@ -123,6 +125,9 @@ private:
     ZActor* m_KillAsked = nullptr;
     bool m_KillAll = false, m_GoToPartner = false;
     bool m_ShowTrainer = false;
+    int m_Money = -1, m_MoneyTyped = 10000, m_MoneyAsked = -1; // -1: not loaded, nothing asked
+    double m_MoneyAt = 0;
+    std::string m_MoneyNote;
 
     bool m_ShowWindow = false;
     bool m_SettingsLoaded = false;

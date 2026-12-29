@@ -88,6 +88,12 @@ int main() {
     b.mod.m_Session->redirect = {}; b.Load("assembly:/x/miami/mine"); run(.1); CHECK(b.mod.m_World.in && !b.mod.m_World.onlyPeople && b.mod.m_World.pause);
     b.mod.m_SafehouseTogether = false; b.Load("assembly:/_pro/scenes/missions/snug/mine"); run(.1); CHECK(!b.mod.m_World.in && !b.mod.m_World.onlyPeople);
 
+    // Money: only when the game has it loaded, once per ask, never with the lock closed
+    { auto& m = b.mod; m.m_MoneyAsked = 500; run(.05); CHECK(Money::has == -1 && m.m_MoneyAsked == -1 && m.m_Money == -1);
+      Money::has = 100; run(.6); CHECK(m.m_Money == 100); m.m_MoneyAsked = 5000; run(.05); CHECK(Money::has == 5000 && m.m_Money == 5000 && m.m_MoneyAsked == -1);
+      m.m_PrivateServer = false; m.m_MoneyAsked = 7; m.UpdateMoney(1e9); CHECK(Money::has == 5000 && m.m_Money == -1 && m.m_MoneyAsked == -1); m.m_PrivateServer = true;
+      m.m_ShowTrainer = true; run(.6); m.OnDrawUI(true); m.m_ShowTrainer = false; }
+
     // Trainer: off until ticked, only in a mission, never with the lock closed
     { auto& m = b.mod; auto& t = m.m_Trainer; ZSecuritySystemCamera cam; ZSecuritySystemCameraManager cams; SGameUpdateEvent ev; ZHM5ItemWeapon gun; ZHM5WeaponRecoilController rc; TEntityRef<ZHM5ItemWeapon> gr; int mag = -1;
       Hooks::ZHM5ItemWeapon_SetBulletsInMagazine->orig = [&](IFirearm*, int32_t n) { mag = n; };

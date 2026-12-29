@@ -1,10 +1,10 @@
-# CoopFreelancer v1.0
+# CoopFreelancer v1.1
 
 A two-player mod for HITMAN World of Assassination Freelancer (Steam, Windows).
 
 **Based on [HITMAN Co-op by Jordan Rodrigues](https://github.com/JordanRodrigues021/hitman-coop), which is its sync engine.** CoopFreelancer is a different mod: it is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.
 
-**Status: early test build.** Linking, the shared campaign, shared people, pausing (photos too), what is in a player's hands, and going from mission to safehouse and back worked in the real game (v0.1 to v0.9). v1.0 adds the trainer, which has not been run in the real game yet.
+**Status: early test build.** Linking, the shared campaign, shared people, pausing (photos too), what is in a player's hands, and going from mission to safehouse and back worked in the real game (v0.1 to v0.9). v1.0 added the trainer and v1.1 adds setting your Freelancer money; neither has been confirmed in the real game yet.
 
 ## What's ours
 
@@ -12,7 +12,7 @@ A two-player mod for HITMAN World of Assassination Freelancer (Steam, Windows).
 - **Same campaign.** The host's Freelancer campaign seed is sent to the other player.
 - **Safehouse kept apart.** Nothing is shared there: each player keeps their own.
 - **Join code** checked on every packet, and a direct link between two PCs: no co-op server, Steam link or auto-updater.
-- **Trainer.** Its own window, everything off until ticked and each player's own: unseen by people, cameras off, infinite health and ammo, perfect aim, one-hit kills, targets through walls, kill targets, go to partner. Works only in missions and behind the same safety lock.
+- **Trainer.** Its own window, everything off until ticked and each player's own: unseen by people, cameras off, infinite health and ammo, perfect aim, one-hit kills, targets through walls, kill targets, go to partner, set your Freelancer money. Works only in missions (money in the safehouse too) and behind the same safety lock.
 
 ## What the engine shares
 

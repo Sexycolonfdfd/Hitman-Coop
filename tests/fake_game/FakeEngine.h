@@ -32,6 +32,7 @@ struct Session {
     SdkWorld& world; SessionConfig cfg; std::unique_ptr<IDatagramSocket> sock; Endpoint peer; SessionStatus st; bool left = false; int busy = 0; std::deque<std::string> out; std::vector<uint64_t> claims; SceneDesc redirect;
 };
 }
+namespace Money { constexpr int c_Most = 9999999; inline int has = -1; inline int Get() { return has; } inline bool Set(int n) { if (has < 0) return false; has = n; return true; } }
 struct Trainer { std::atomic<bool> ghostPeople { false }, ghostCameras { false }, ammo { false }, health { false }, aim { false }, oneHit { false }, showTargets { false };
     struct Target { ZActor* actor = nullptr; std::string name; float x = 0, y = 0, z = 0, distance = 0; bool out = false; };
     int applied = 0; void Apply() { ++applied; } void Forget() {} static inline std::vector<Target> targets; static inline std::vector<ZActor*> killed; static inline bool ours = true; static inline int weak = 0;
