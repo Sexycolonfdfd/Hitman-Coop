@@ -503,6 +503,11 @@ void CoopFreelancer::UpdateMoney(double p_Now) {
     if (p_Now - m_MoneyAt >= 0.5) {
         m_MoneyAt = p_Now;
         m_Money = Money::Get();
+        // Told once each time it changes, so a log shows why the amount isn't there.
+        if (std::string s_Seen = Money::Describe(); s_Seen != m_MoneySeen) {
+            CoopLog::Info("trainer", "money: " + s_Seen);
+            m_MoneySeen = std::move(s_Seen);
+        }
     }
 }
 
@@ -548,20 +553,10 @@ void CoopFreelancer::UpdateTrainer(double p_Now) {
 }
 
 void CoopFreelancer::DrawTrainer() {
-    ImGui::SetNextWindowSize(ImVec2(360.f, 0.f), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(ICON_MD_TUNE " Trainer", &m_ShowTrainer)) {
+    ImGui::SetNextWindowSize(ImVec2(440.f, 680.f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(ICON_MD_TUNE " Trainer##2", &m_ShowTrainer)) {
         if (!m_PrivateServer) ImGui::TextWrapped("LOCKED: only works while the game is on your Peacock server.");
         else {
-            const auto Tick = [](const char* p_Label, std::atomic<bool>& p_On) { bool s_On = p_On; if (ImGui::Checkbox(p_Label, &s_On)) p_On = s_On; };
-            Tick("Ghost: people can't see you", m_Trainer.ghostPeople);
-            Tick("Ghost: cameras off", m_Trainer.ghostCameras);
-            Tick("Infinite health", m_Trainer.health);
-            Tick("Infinite ammo, no reload", m_Trainer.ammo);
-            Tick("Perfect aim (no recoil or spread)", m_Trainer.aim);
-            Tick("One-hit kills", m_Trainer.oneHit);
-            Tick("See targets through walls", m_Trainer.showTargets);
-            ImGui::Separator();
-
             // Works in the safehouse too, unlike the rest.
             if (m_Money < 0) ImGui::TextWrapped("Freelancer money: go to your safehouse to change it.");
             else {
@@ -573,7 +568,17 @@ void CoopFreelancer::DrawTrainer() {
             }
             ImGui::Separator();
 
-            if (!m_TrainerOn) ImGui::TextWrapped("The rest starts working once you're in a mission.");
+            const auto Tick = [](const char* p_Label, std::atomic<bool>& p_On) { bool s_On = p_On; if (ImGui::Checkbox(p_Label, &s_On)) p_On = s_On; };
+            Tick("Ghost: people can't see you", m_Trainer.ghostPeople);
+            Tick("Ghost: cameras off", m_Trainer.ghostCameras);
+            Tick("Infinite health", m_Trainer.health);
+            Tick("Infinite ammo, no reload", m_Trainer.ammo);
+            Tick("Perfect aim (no recoil or spread)", m_Trainer.aim);
+            Tick("One-hit kills", m_Trainer.oneHit);
+            Tick("See targets through walls", m_Trainer.showTargets);
+            ImGui::Separator();
+
+            if (!m_TrainerOn) ImGui::TextWrapped("The cheats start working once you're in a mission.");
             else {
                 if (ImGui::Button("Go to partner")) m_GoToPartner = true;
                 ImGui::Separator();

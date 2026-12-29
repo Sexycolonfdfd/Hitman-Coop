@@ -24,6 +24,7 @@ constexpr size_t c_Max = 4096;
 
 uint8_t* g_List = nullptr; // begin, end, capacity (or the entries themselves, when there are few)
 uintptr_t g_Setter = 0;
+size_t g_Entries = 0, g_Named = 0; // what the last look saw, for the log
 
 bool Ready() {
     static bool s_Looked = false;
@@ -45,12 +46,14 @@ bool Ready() {
 // The entries that are whole numbers called MyMoney. (No C++ objects in here, for __try.)
 size_t Find(uint8_t** p_Out, size_t p_Room) {
     size_t s_Found = 0;
+    g_Entries = g_Named = 0;
     __try {
         const uint64_t s_Capacity = *reinterpret_cast<uint64_t*>(g_List + 0x10);
         const bool s_Few = (s_Capacity >> 62) & 1;
         const auto* s_Begin = s_Few ? reinterpret_cast<Entry*>(g_List) : *reinterpret_cast<Entry**>(g_List);
         const auto* s_End = s_Few ? s_Begin + (s_Capacity & 0xFF) : *reinterpret_cast<Entry**>(g_List + 8);
         if (!s_Begin || s_End < s_Begin || static_cast<size_t>(s_End - s_Begin) > c_Max) return 0;
+        g_Entries = static_cast<size_t>(s_End - s_Begin);
 
         for (const auto* s_It = s_Begin; s_It != s_End && s_Found < p_Room; ++s_It) {
             uint8_t* s_Data = s_It->data;
@@ -58,6 +61,7 @@ size_t Find(uint8_t** p_Out, size_t p_Room) {
             const uint32_t s_Length = *reinterpret_cast<uint32_t*>(s_Data + c_Name) & 0x3FFFFFFF;
             const char* s_Chars = *reinterpret_cast<const char**>(s_Data + c_Name + 8);
             if (s_Length != 7 || !s_Chars || std::memcmp(s_Chars, "MyMoney", 7) != 0) continue;
+            ++g_Named;
             // Only the whole-number kind has this very function there.
             const auto* s_Table = *reinterpret_cast<uintptr_t**>(s_Data + c_Setting);
             if (s_Table && s_Table[5] == g_Setter) p_Out[s_Found++] = s_Data;
@@ -78,22 +82,31 @@ bool Call(uint8_t* p_Data, int p_Amount) {
 
 int Money::Get() {
     uint8_t* s_Found[16];
-    if (!Ready()) return -1;
-    const size_t s_Count = Find(s_Found, 16);
-    // The one that saves is the real one; others only read along.
-    for (size_t i = 0; i < s_Count; ++i)
-        if (s_Found[i][c_Save]) return *reinterpret_cast<int32_t*>(s_Found[i] + c_Value);
-    return -1;
+    return Ready() && Find(s_Found, 16) ? *reinterpret_cast<int32_t*>(s_Found[0] + c_Value) : -1;
 }
 
 bool Money::Set(int p_Amount) {
     uint8_t* s_Found[16];
     if (p_Amount < 0 || p_Amount > c_Most || !Ready()) return false;
     const size_t s_Count = Find(s_Found, 16);
-    bool s_Saved = false;
+    bool s_Done = s_Count > 0;
     for (size_t i = 0; i < s_Count; ++i) {
-        const bool s_Saves = s_Found[i][c_Save] != 0;
-        if (Call(s_Found[i], p_Amount) && s_Saves) s_Saved = true;
+        // A value is either sent to the server as it changes, or later with the others. The first one is
+        // sent now whichever kind it is, so the amount is safe even if the game closes right after.
+        const uint8_t s_Kind = s_Found[i][c_Save];
+        if (i == 0) s_Found[i][c_Save] = 1;
+        if (!Call(s_Found[i], p_Amount)) s_Done = false;
+        s_Found[i][c_Save] = s_Kind;
     }
-    return s_Saved;
+    return s_Done;
+}
+
+std::string Money::Describe() {
+    if (!Ready()) return "the game's list of values wasn't found";
+    uint8_t* s_Found[16];
+    const size_t s_Count = Find(s_Found, 16);
+    std::string s_Text = std::to_string(g_Entries) + " values, " + std::to_string(g_Named) + " called MyMoney, " + std::to_string(s_Count) + " usable";
+    for (size_t i = 0; i < s_Count; ++i)
+        s_Text += " | " + std::to_string(*reinterpret_cast<int32_t*>(s_Found[i] + c_Value)) + (s_Found[i][c_Save] ? " (saved at once)" : " (saved later)");
+    return s_Text;
 }

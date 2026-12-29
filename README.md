@@ -1,10 +1,10 @@
-# CoopFreelancer v1.1
+# CoopFreelancer v1.2
 
 A two-player mod for HITMAN World of Assassination Freelancer (Steam, Windows).
 
 **Based on [HITMAN Co-op by Jordan Rodrigues](https://github.com/JordanRodrigues021/hitman-coop), which is its sync engine.** CoopFreelancer is a different mod: it is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.
 
-**Status: early test build.** Linking, the shared campaign, shared people, pausing (photos too), what is in a player's hands, and going from mission to safehouse and back worked in the real game (v0.1 to v0.9). v1.0 added the trainer and v1.1 adds setting your Freelancer money; neither has been confirmed in the real game yet.
+**Status: early test build.** Linking, the shared campaign, shared people, pausing (photos too), what is in a player's hands, and going from mission to safehouse and back worked in the real game (v0.1 to v0.9). v1.0 added the trainer and v1.2 fixes setting your Freelancer money; neither has been confirmed in the real game yet.
 
 ## What's ours
 

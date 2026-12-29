@@ -127,7 +127,7 @@ private:
     bool m_ShowTrainer = false;
     int m_Money = -1, m_MoneyTyped = 10000, m_MoneyAsked = -1; // -1: not loaded, nothing asked
     double m_MoneyAt = 0;
-    std::string m_MoneyNote;
+    std::string m_MoneyNote, m_MoneySeen;
 
     bool m_ShowWindow = false;
     bool m_SettingsLoaded = false;
