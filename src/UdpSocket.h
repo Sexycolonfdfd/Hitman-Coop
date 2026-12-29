@@ -7,7 +7,7 @@
 #include <vector>
 #include "CoopCore.h"
 
-namespace coop {
+namespace cofl {
 class UdpSocket {
 public:
     static std::unique_ptr<UdpSocket> Open(uint16_t port, std::string& error); // port 0 = any

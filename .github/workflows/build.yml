@@ -84,6 +84,8 @@ jobs:
           cp _install/x64-Release/bin/mods/CoopFreelancer.dll dist/mods/
           cp -r _install/x64-Release/licenses dist/licenses
           cp LICENSE dist/LICENSE
+          cp Mods/CoopFreelancer/README.md dist/CoopFreelancer-README.md
+          cp Mods/CoopFreelancer/vendor/hitman-coop/LICENSE dist/licenses/HITMAN-Co-op-by-Jordan-Rodrigues.txt
           ls -R dist | head -40
 
       - uses: actions/upload-artifact@v4

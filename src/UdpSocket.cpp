@@ -20,7 +20,7 @@ using SockLen = socklen_t;
 #endif
 #include "UdpSocket.h"
 
-namespace coop {
+namespace cofl {
 static sockaddr_in ToAddr(Endpoint e) {
     sockaddr_in a {};
     a.sin_family = AF_INET;

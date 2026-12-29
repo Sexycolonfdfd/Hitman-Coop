@@ -16,11 +16,13 @@
 #include <string_view>
 #include <vector>
 
-namespace coop {
+#include "coop/Math.h" // from HITMAN Co-op by Jordan Rodrigues, see vendor/hitman-coop
+
+namespace cofl {
 
 constexpr uint32_t kMagic = 0x4F433248; // "H2CO"
-constexpr uint16_t kProtocolVersion = 1;
-constexpr double kSendInterval = 0.05;  // 20 packets a second
+constexpr uint16_t kProtocolVersion = 2;
+constexpr double kSendInterval = 1.0 / 30.0;
 constexpr double kPeerTimeout = 5.0;
 constexpr size_t kMaxPacket = 1200;
 constexpr size_t kMaxPlayerName = 24;
@@ -28,12 +30,13 @@ constexpr size_t kMaxActorName = 64;
 constexpr size_t kMaxEventsPerPacket = 8;
 constexpr size_t kMaxOutbox = 64;
 
-struct Vec3 { float x = 0, y = 0, z = 0; };
+constexpr size_t kMaxBones = 256;
+constexpr size_t kMaxAlerts = 100;
 
-inline float Distance(const Vec3& a, const Vec3& b) {
-    const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
-    return std::sqrt(dx * dx + dy * dy + dz * dz);
-}
+using coop::Distance;
+using coop::Pose;
+using coop::Transform;
+using coop::Vec3;
 
 inline uint32_t Hash32(std::string_view s) {
     uint32_t h = 2166136261u;
@@ -95,6 +98,7 @@ public:
         Put<uint8_t>(static_cast<uint8_t>(s.size()));
         data.insert(data.end(), s.begin(), s.end());
     }
+    void PutVec(const Vec3& v) { Put(v.x); Put(v.y); Put(v.z); }
     std::vector<uint8_t> data;
 };
 
@@ -117,6 +121,9 @@ public:
         for (char& c : s) if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) c = '?';
         return s;
     }
+    // A unit rotation packed into 32 bits.
+    coop::Quat GetQuat() { return coop::UnpackQuat(Get<uint32_t>()); }
+    void Fail() { m_Ok = false; }
     Vec3 GetVec() {
         Vec3 v;
         v.x = Get<float>(); v.y = Get<float>(); v.z = Get<float>();
@@ -132,23 +139,37 @@ private:
     bool m_Ok = true;
 };
 
-enum class EventType : uint8_t { TargetDown = 1, Ping = 2 };
+enum class EventType : uint8_t { Killed = 1, Ping = 2, KnockedOut = 3 };
 
 struct Event {
     uint32_t id = 0;
     EventType type = EventType::Ping;
     uint32_t sceneHash = 0;
+    uint64_t entityId = 0;    // the NPC's id in the level, the same in both games; 0 = none
+    bool target = false;
     std::string name;
     Vec3 pos;
+};
+
+struct Outfit {
+    std::string id;           // empty = not known
+    uint8_t charset = 0, variation = 0;
+    bool operator==(const Outfit&) const = default;
 };
 
 struct PlayerState {
     std::string name = "Player";
     uint32_t sceneHash = 0;   // 0 = not in a level
-    Vec3 pos;
+    uint32_t timeMs = 0;
+    Transform xf;
+    Outfit outfit;
     bool hasSeed = false;
     int32_t seed = 0;
 };
+
+struct Alert { uint64_t entityId = 0; uint8_t level = 0; };
+
+enum class Kind : uint8_t { State = 1, Pose = 2, Skeleton = 3, Alerts = 4 };
 
 struct Packet {
     uint64_t codeHash = 0;
@@ -162,43 +183,70 @@ struct Packet {
     std::vector<Event> events;
 };
 
-inline std::vector<uint8_t> Encode(const Packet& p) {
+struct Header {
+    Kind kind = Kind::State;
+    uint64_t codeHash = 0;
+    uint32_t session = 0;
+};
+
+inline Writer Begin(const Header& h) {
     Writer w;
     w.Put(kMagic);
     w.Put(kProtocolVersion);
-    w.Put(p.codeHash);
-    w.Put(p.session);
+    w.Put(static_cast<uint8_t>(h.kind));
+    w.Put(h.codeHash);
+    w.Put(h.session);
+    return w;
+}
+
+inline std::vector<uint8_t> Encode(const Packet& p) {
+    Writer w = Begin({ Kind::State, p.codeHash, p.session });
     w.Put(p.ackSession);
     w.Put(p.seq);
     w.Put(p.ackEvent);
     w.Put<uint8_t>((p.isHost ? 1 : 0) | (p.goodbye ? 2 : 0) | (p.state.hasSeed ? 4 : 0));
     w.PutString(p.state.name, kMaxPlayerName);
     w.Put(p.state.sceneHash);
-    w.Put(p.state.pos.x); w.Put(p.state.pos.y); w.Put(p.state.pos.z);
+    w.Put(p.state.timeMs);
+    w.PutVec(p.state.xf.pos);
+    w.Put(coop::PackQuat(p.state.xf.rot));
+    w.PutString(p.state.outfit.id, 36);
+    w.Put(p.state.outfit.charset);
+    w.Put(p.state.outfit.variation);
     w.Put(p.state.seed);
     const size_t n = std::min(p.events.size(), kMaxEventsPerPacket);
     w.Put<uint8_t>(static_cast<uint8_t>(n));
     for (size_t i = 0; i < n; ++i) {
         const auto& e = p.events[i];
         w.Put(e.id);
-        w.Put(static_cast<uint8_t>(e.type));
+        w.Put<uint8_t>(static_cast<uint8_t>(e.type) | (e.target ? 0x80 : 0));
         w.Put(e.sceneHash);
+        w.Put(e.entityId);
         w.PutString(e.name, kMaxActorName);
-        w.Put(e.pos.x); w.Put(e.pos.y); w.Put(e.pos.z);
+        w.PutVec(e.pos);
     }
     return std::move(w.data);
 }
 
 enum class DecodeError { None, NotOurs, WrongVersion, Malformed };
 
-inline DecodeError Decode(const uint8_t* data, size_t size, Packet& out) {
+// Reads the part every packet starts with; the reader is left at the body.
+inline DecodeError DecodeHeader(Reader& r, size_t size, Header& h) {
     if (size > kMaxPacket) return DecodeError::Malformed;
-    Reader r(data, size);
     if (r.Get<uint32_t>() != kMagic) return DecodeError::NotOurs;
     if (r.Get<uint16_t>() != kProtocolVersion) return r.Ok() ? DecodeError::WrongVersion : DecodeError::Malformed;
+    const auto kind = r.Get<uint8_t>();
+    h.codeHash = r.Get<uint64_t>();
+    h.session = r.Get<uint32_t>();
+    if (!r.Ok() || kind < 1 || kind > 4 || h.session == 0) return DecodeError::Malformed;
+    h.kind = static_cast<Kind>(kind);
+    return DecodeError::None;
+}
+
+inline bool DecodeState(Reader& r, const Header& h, Packet& out) {
     Packet p;
-    p.codeHash = r.Get<uint64_t>();
-    p.session = r.Get<uint32_t>();
+    p.codeHash = h.codeHash;
+    p.session = h.session;
     p.ackSession = r.Get<uint32_t>();
     p.seq = r.Get<uint32_t>();
     p.ackEvent = r.Get<uint32_t>();
@@ -208,24 +256,77 @@ inline DecodeError Decode(const uint8_t* data, size_t size, Packet& out) {
     p.state.hasSeed = flags & 4;
     p.state.name = r.GetString(kMaxPlayerName);
     p.state.sceneHash = r.Get<uint32_t>();
-    p.state.pos = r.GetVec();
+    p.state.timeMs = r.Get<uint32_t>();
+    p.state.xf.pos = r.GetVec();
+    p.state.xf.rot = r.GetQuat();
+    p.state.outfit.id = r.GetString(36);
+    for (char c : p.state.outfit.id) if (!std::isxdigit(static_cast<unsigned char>(c)) && c != '-') r.Fail();
+    if (!p.state.outfit.id.empty() && p.state.outfit.id.size() != 36) r.Fail();
+    p.state.outfit.charset = r.Get<uint8_t>();
+    p.state.outfit.variation = r.Get<uint8_t>();
     p.state.seed = r.Get<int32_t>();
     const size_t n = r.Get<uint8_t>();
-    if (!r.Ok() || n > kMaxEventsPerPacket || p.session == 0) return DecodeError::Malformed;
+    if (!r.Ok() || n > kMaxEventsPerPacket) return false;
     for (size_t i = 0; i < n; ++i) {
         Event e;
         e.id = r.Get<uint32_t>();
         const auto type = r.Get<uint8_t>();
-        if (type != 1 && type != 2) return DecodeError::Malformed;
-        e.type = static_cast<EventType>(type);
+        e.target = type & 0x80;
+        if ((type & 0x7F) < 1 || (type & 0x7F) > 3) return false;
+        e.type = static_cast<EventType>(type & 0x7F);
         e.sceneHash = r.Get<uint32_t>();
+        e.entityId = r.Get<uint64_t>();
         e.name = r.GetString(kMaxActorName);
         e.pos = r.GetVec();
         p.events.push_back(std::move(e));
     }
-    if (!r.Done()) return DecodeError::Malformed;
+    if (!r.Done()) return false;
     out = std::move(p);
-    return DecodeError::None;
+    return true;
+}
+
+inline DecodeError Decode(const uint8_t* data, size_t size, Packet& out) {
+    Reader r(data, size);
+    Header h;
+    if (const auto err = DecodeHeader(r, size, h); err != DecodeError::None) return err;
+    return h.kind == Kind::State && DecodeState(r, h, out) ? DecodeError::None : DecodeError::Malformed;
+}
+
+inline bool DecodePose(Reader& r, uint32_t& timeMs, Pose& pose) {
+    timeMs = r.Get<uint32_t>();
+    pose.rootPos = r.GetVec();
+    pose.pelvisPos = r.GetVec();
+    // Offsets from the character's own origin: a few metres at most.
+    if (!r.Ok() || coop::Length(pose.rootPos) > 10.f || coop::Length(pose.pelvisPos) > 10.f) return false;
+    const size_t n = r.Get<uint16_t>();
+    if (!r.Ok() || n < 2 || n > kMaxBones) return false;
+    pose.rotations.resize(n);
+    for (auto& q : pose.rotations) q = r.GetQuat();
+    return r.Done();
+}
+
+// Each bone's parent: -1 for the first, and always an earlier bone for the rest.
+inline bool DecodeSkeleton(Reader& r, std::vector<int16_t>& parents) {
+    const size_t n = r.Get<uint16_t>();
+    if (!r.Ok() || n < 2 || n > kMaxBones) return false;
+    parents.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        parents[i] = r.Get<int16_t>();
+        if (parents[i] < -1 || parents[i] >= static_cast<int>(i)) return false;
+    }
+    return r.Done() && parents[0] == -1;
+}
+
+inline bool DecodeAlerts(Reader& r, std::vector<Alert>& alerts) {
+    const size_t n = r.Get<uint8_t>();
+    if (!r.Ok() || n > kMaxAlerts) return false;
+    for (size_t i = 0; i < n; ++i) {
+        Alert a;
+        a.entityId = r.Get<uint64_t>();
+        a.level = r.Get<uint8_t>();
+        alerts.push_back(a);
+    }
+    return r.Done();
 }
 
 // ---------------------------------------------------------------------------
@@ -245,10 +346,46 @@ public:
 
     PlayerState local;
 
-    bool PushEvent(EventType type, std::string name, Vec3 pos) {
+    // Streams from the partner, handed over as they arrive (only while linked).
+    std::function<void(double now, uint32_t timeMs, const Pose&)> onPose;
+    std::function<void(const std::vector<int16_t>&)> onSkeleton;
+    std::function<void(double now, const std::vector<Alert>&)> onAlerts;
+
+    bool PushEvent(Event e) {
         if (!m_Connected || m_Outbox.size() >= kMaxOutbox) return false;
-        m_Outbox.push_back({ m_NextEvent++, type, local.sceneHash, std::move(name), pos });
+        e.id = m_NextEvent++;
+        e.sceneHash = local.sceneHash;
+        m_Outbox.push_back(std::move(e));
         return true;
+    }
+
+    void SendPose(uint32_t timeMs, const Pose& pose) {
+        if (!m_Connected || pose.rotations.size() < 2) return;
+        Writer w = Begin({ Kind::Pose, m_Code, m_Session });
+        w.Put(timeMs);
+        w.PutVec(pose.rootPos);
+        w.PutVec(pose.pelvisPos);
+        const size_t n = std::min(pose.rotations.size(), kMaxBones);
+        w.Put(static_cast<uint16_t>(n));
+        for (size_t i = 0; i < n; ++i) w.Put(coop::PackQuat(pose.rotations[i]));
+        m_Send(m_Peer, w.data);
+    }
+
+    void SendSkeleton(const std::vector<int16_t>& parents) {
+        if (!m_Connected || parents.size() < 2 || parents.size() > kMaxBones) return;
+        Writer w = Begin({ Kind::Skeleton, m_Code, m_Session });
+        w.Put(static_cast<uint16_t>(parents.size()));
+        for (int16_t p : parents) w.Put(p);
+        m_Send(m_Peer, w.data);
+    }
+
+    void SendAlerts(const std::vector<Alert>& alerts) {
+        if (!m_Connected) return;
+        Writer w = Begin({ Kind::Alerts, m_Code, m_Session });
+        const size_t n = std::min(alerts.size(), kMaxAlerts);
+        w.Put(static_cast<uint8_t>(n));
+        for (size_t i = 0; i < n; ++i) { w.Put(alerts[i].entityId); w.Put(alerts[i].level); }
+        m_Send(m_Peer, w.data);
     }
 
     std::optional<Event> PopEvent() {
@@ -259,12 +396,19 @@ public:
     }
 
     void Receive(double now, Endpoint from, const uint8_t* data, size_t size) {
-        Packet p;
-        const auto err = Decode(data, size, p);
+        Reader r(data, size);
+        Header h;
+        const auto err = DecodeHeader(r, size, h);
         if (err == DecodeError::NotOurs || err == DecodeError::Malformed) return;
         if (!m_Host && from != m_Peer) return;
         if (err == DecodeError::WrongVersion) { m_Problem = "The other player has a different mod version."; return; }
-        if (p.codeHash != m_Code) { m_Problem = "The join codes don't match."; return; }
+        if (h.codeHash != m_Code) { m_Problem = "The join codes don't match."; return; }
+        if (h.kind != Kind::State) {
+            if (m_Connected && h.session == m_PeerSession && from == m_Peer) ReceiveStream(now, h.kind, r);
+            return;
+        }
+        Packet p;
+        if (!DecodeState(r, h, p)) return;
         if (p.isHost == m_Host) { m_Problem = "One of you must host and the other must join."; return; }
         if (p.session == m_Retired) return; // late packet from a finished session
 
@@ -321,6 +465,22 @@ public:
     PlayerState remote;
 
 private:
+    void ReceiveStream(double now, Kind kind, Reader& r) {
+        if (kind == Kind::Pose) {
+            uint32_t t = 0;
+            Pose pose;
+            if (DecodePose(r, t, pose) && onPose) onPose(now, t, pose);
+        }
+        else if (kind == Kind::Skeleton) {
+            std::vector<int16_t> parents;
+            if (DecodeSkeleton(r, parents) && onSkeleton) onSkeleton(parents);
+        }
+        else {
+            std::vector<Alert> alerts;
+            if (DecodeAlerts(r, alerts) && onAlerts) onAlerts(now, alerts);
+        }
+    }
+
     void StartPeer(uint32_t session) {
         if (m_PeerSession != 0) m_Retired = m_PeerSession;
         m_PeerSession = session;
@@ -362,58 +522,129 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Watches targets and reports each one dying exactly once.
+// Watches NPCs and reports each one going down once, as a kill or a knock-out.
+// The game says a knocked-out NPC is "dead" too, so the two are told apart by
+// the Kill and Pacify events it sends, which name the NPC. An NPC that goes
+// down without either (scripted, or simply gone) is not reported, unless it
+// was a target.
 // ---------------------------------------------------------------------------
 struct ActorInfo {
-    int64_t id = 0;
+    uint64_t key = 0;       // this game's own handle for it
+    uint64_t entityId = 0;  // the same in both games; 0 when several NPCs share it
     std::string name;
-    bool alive = true;
+    bool down = false;
+    bool pacified = false;  // when the game itself says so
     bool target = false;
     Vec3 pos;
 };
 
-class TargetWatch {
-public:
-    void Reset() { m_Seen.clear(); }
+struct Downed { ActorInfo actor; bool knockedOut = false; };
 
-    std::vector<ActorInfo> Update(const std::vector<ActorInfo>& actors) {
-        std::vector<ActorInfo> died;
-        for (const auto& a : actors) {
-            auto it = m_Seen.find(a.id);
-            if (it == m_Seen.end()) {
-                // Start watching living targets only, so bodies already present never count.
-                if (a.target && a.alive) m_Seen[a.id] = { a.name, true };
-                continue;
-            }
-            // Runtime ids can be reused for a different NPC.
-            if (it->second.name != a.name) { m_Seen.erase(it); continue; }
-            if (it->second.alive && !a.alive) {
-                it->second.alive = false;
-                died.push_back(a);
-            }
-        }
-        return died;
+class DownWatch {
+public:
+    void Reset() { m_Seen.clear(); m_Events.clear(); }
+
+    void NoteEvent(double now, bool knockOut, std::string name) {
+        m_Events.push_back({ now, knockOut, std::move(name) });
+        if (m_Events.size() > 64) m_Events.pop_front();
     }
 
-    // Call before mirroring a partner's kill so it isn't sent straight back.
-    void MarkHandled(const ActorInfo& a) { m_Seen[a.id] = { a.name, false }; }
+    std::vector<Downed> Update(double now, const std::vector<ActorInfo>& actors) {
+        while (!m_Events.empty() && now - m_Events.front().at > 8.0) m_Events.pop_front();
+        std::map<std::string, int> names;
+        for (const auto& a : actors) ++names[a.name];
+
+        std::vector<Downed> out;
+        for (const auto& a : actors) {
+            auto& e = m_Seen[a.key];
+            if (e.state == State::New || e.name != a.name) { // new, or its handle now belongs to another NPC
+                e = { a.name, a.down ? State::Dead : State::Up, now, a.target };
+                continue;
+            }
+            e.target = e.target || a.target;
+            if (!a.down) {
+                e.state = State::Up; // also one that was knocked out and woke up
+                continue;
+            }
+            if (e.state == State::Up) { e.state = State::Pending; e.since = now; }
+            if (e.state == State::Pending) {
+                if (a.pacified || Take(true, a.name, e.since - 3.0)) {
+                    e.state = State::KnockedOut;
+                    e.since = now;
+                    out.push_back({ a, true });
+                }
+                else if (Take(false, a.name, e.since - 3.0) || (e.target && now - e.since > 2.0)) {
+                    e.state = State::Dead;
+                    out.push_back({ a, false });
+                }
+                else if (now - e.since > 3.0) e.state = State::Dead;
+                if (!out.empty() && out.back().actor.key == a.key) out.back().actor.target = e.target;
+            }
+        }
+        // Killed while lying knocked out: only with a name of its own, since the event has no id.
+        for (const auto& a : actors) {
+            auto& e = m_Seen[a.key];
+            if (e.state == State::KnockedOut && names[a.name] == 1 && Take(false, a.name, e.since)) {
+                e.state = State::Dead;
+                out.push_back({ a, false });
+                out.back().actor.target = e.target;
+            }
+        }
+        return out;
+    }
+
+    // Call before mirroring what the partner did, so it isn't sent straight back.
+    void MarkHandled(const ActorInfo& a) { m_Seen[a.key] = { a.name, State::Dead, 0, a.target }; }
 
 private:
-    struct Entry { std::string name; bool alive; };
-    std::map<int64_t, Entry> m_Seen;
+    enum class State { New, Up, Pending, KnockedOut, Dead };
+    struct Entry { std::string name; State state = State::New; double since = 0; bool target = false; };
+    struct GameEvent { double at; bool knockOut; std::string name; };
+
+    bool Take(bool knockOut, const std::string& name, double since) {
+        for (auto it = m_Events.begin(); it != m_Events.end(); ++it) {
+            if (it->knockOut != knockOut || it->name != name || it->at < since) continue;
+            m_Events.erase(it);
+            return true;
+        }
+        return false;
+    }
+
+    std::map<uint64_t, Entry> m_Seen;
+    std::deque<GameEvent> m_Events;
 };
 
-// Finds the one living target a partner's kill refers to. Refuses to guess:
-// no match, or more than one, returns nullopt.
-inline std::optional<ActorInfo> MatchTarget(const std::vector<ActorInfo>& actors, const std::string& name) {
-    if (name.empty()) return std::nullopt;
+// Finds the one NPC still up that the partner's event is about: by its id in the
+// level, else by a name nobody else up has. Refuses to guess.
+inline std::optional<ActorInfo> MatchActor(const std::vector<ActorInfo>& actors, const Event& e) {
+    if (e.entityId)
+        for (const auto& a : actors)
+            if (a.entityId == e.entityId && a.name == e.name)
+                return a.down ? std::nullopt : std::optional(a);
+    if (e.name.empty()) return std::nullopt;
     std::optional<ActorInfo> hit;
     for (const auto& a : actors) {
-        if (!a.target || !a.alive || a.name != name) continue;
+        if (a.down || a.name != e.name) continue;
         if (hit) return std::nullopt;
         hit = a;
     }
     return hit;
 }
 
-} // namespace coop
+// Reads one string field out of a game event's JSON text.
+inline std::string JsonString(const std::string& json, const std::string& key) {
+    const std::string k = "\"" + key + "\":";
+    size_t p = json.find(k);
+    if (p == std::string::npos) return {};
+    p += k.size();
+    while (p < json.size() && json[p] == ' ') ++p;
+    if (p >= json.size() || json[p] != '"') return {};
+    std::string out;
+    for (++p; p < json.size() && json[p] != '"'; ++p) {
+        if (json[p] == '\\' && p + 1 < json.size()) ++p;
+        out += json[p];
+    }
+    return p < json.size() ? out : std::string {};
+}
+
+} // namespace cofl
