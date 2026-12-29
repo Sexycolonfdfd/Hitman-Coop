@@ -162,6 +162,7 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZString*, OnGetConfigHost, ZOnlineVersionCo
 DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZEvergreenCampaignManager*, OnGenerateCampaign, ZEvergreenCampaignManager* th) {
     Lock s_Lock(m_Mutex);
 
+    CoopLog::Info("campaign", std::string("the game makes a campaign (") + (!m_Session ? "not linked" : m_Host ? "host" : "joined") + (m_World.OnlyPeople() ? ", safehouse together)" : ")"));
     if (m_PrivateServer && m_Session) {
         auto& s_SeedEntity = th->m_rSeed.m_entityRef;
 
@@ -172,7 +173,9 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZEvergreenCampaignManager*, OnGenerateCampa
             Say("New campaign shared. Your partner can start theirs now.");
         }
         else if (m_HasSeed && m_Status.state == coop::SessionState::Connected) {
+            CoopLog::Info("campaign", "giving it the host's seed");
             s_SeedEntity.SignalInputPin("SetValue", ZObjectRef::From(m_Seed));
+            CoopLog::Info("campaign", "seed given");
             Say("Using your partner's campaign.");
         }
         else Say("Not using a shared campaign: the host has to start one first.");
