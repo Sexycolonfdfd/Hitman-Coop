@@ -1,11 +1,15 @@
 // HITMAN Co-op by Jordan Rodrigues. Official: https://github.com/JordanRodrigues021/hitman-coop
 // Copyright (C) 2026 Jordan Rodrigues. GPL-3.0 with additional terms, see LICENSE: keep this notice and
 // the author credit, and don't publish a changed copy as your own work or under the HITMAN Co-op name.
+//
+// Changed for CoopFreelancer (2026-12-28), not by Jordan Rodrigues: the places marked "Changed for
+// CoopFreelancer". See README.md in this folder.
 
 #pragma once
 
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -328,6 +332,11 @@ public:
         bool unseen = false; // the AI "unseen" switch pointed at it (see ApplyPeerBody)
         bool peerHidden = false; // put away in the partner's game: no drag, no knock-out icon here
         bool handled = false;    // dragged or dumped by our 47 since last told (only that is told)
+        // Changed for CoopFreelancer: where our 47 last had it in hand, whether it was dumped (not
+        // just put down), and until when a body told as moved may still be told as put away.
+        coop::Vec3 letGoAt;
+        bool dumped = false;
+        double oursUntil = -100.0;
         // Still in its clothes (ZActor's m_bHasClothOutfit), watched on every scan: however the
         // game strips a body, this goes off, and the partner is told.
         bool clothKnown = false;
@@ -696,15 +705,20 @@ private:
     bool m_GuardOnSpawn = true; // test: off with "noguards", added later with "guards"
     ZEntityRef m_PartnerAi;
     ZEntityRef m_PartnerUnseen;
-    // Their templates, loaded once and kept for good (see SpawnQn, OnSceneCleared).
+    // Their templates, kept until another level loads (see SpawnQn, ReleaseOldTemplates).
+    // Changed for CoopFreelancer: they were kept for good.
     struct QnFactories {
         TResourcePtr<ZTemplateEntityBlueprintFactory> blueprint;
         TResourcePtr<ZTemplateEntityFactory> factory;
         bool loaded = false;
     };
-    QnFactories m_AiFactories;
-    QnFactories m_UnseenFactories;
-    static ZEntityRef SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, QnFactories& p_Keep);
+    // (On the heap: a resource pointer lets go only when it is destroyed. The factory goes before
+    // its blueprint, as members are destroyed in reverse.)
+    std::unique_ptr<QnFactories> m_AiFactories;
+    std::unique_ptr<QnFactories> m_UnseenFactories;
+    std::string m_TemplateScene; // the level they were loaded in
+    ZEntityRef SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, std::unique_ptr<QnFactories>& p_Keep);
+    void ReleaseOldTemplates(const std::string& p_NextScene);
     int m_PartnerRig = 0; // 0: skeletons not compared yet, 1: compared (m_BoneMap)
     std::vector<int32_t> m_RigParents; // the stand-in's skeleton
     std::vector<int32_t> m_BoneMap;    // its bone -> the partner's 47 bone (empty: the same)

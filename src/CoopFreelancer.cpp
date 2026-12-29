@@ -104,6 +104,7 @@ void CoopFreelancer::Init() {
     const int s_Patches = CrashGuards::Install();
     CoopLog::Info("start", "game patches " + std::to_string(s_Patches) + " of " + std::to_string(CrashGuards::Count()) + ": " + CrashGuards::Report());
 
+    m_World.SetSounds(false); // it plays Windows' own alert sound on every notice
     m_World.SetTrace([](const std::string& p_Text) { CoopLog::Info("world", p_Text); });
     m_World.m_EventHook = [this](const std::string& p_Name, const std::string& p_Text) { return OnPartnerMessage(p_Name, p_Text); };
     WorldScript::SetShared(true);

@@ -1,6 +1,9 @@
 // HITMAN Co-op by Jordan Rodrigues. Official: https://github.com/JordanRodrigues021/hitman-coop
 // Copyright (C) 2026 Jordan Rodrigues. GPL-3.0 with additional terms, see LICENSE: keep this notice and
 // the author credit, and don't publish a changed copy as your own work or under the HITMAN Co-op name.
+//
+// Changed for CoopFreelancer (2026-12-28), not by Jordan Rodrigues: the places marked "Changed for
+// CoopFreelancer". See README.md in this folder.
 
 #include "SdkWorld.h"
 
@@ -108,7 +111,38 @@ bool SdkWorld::IsMissionScene(const std::string& p_Scene) {
         s_Lower.find("boot.entity") == std::string::npos;
 }
 
+// Changed for CoopFreelancer. The game takes the last level's files out while it loads a different
+// one, and stops itself ("Resource '00C0FFEE4A0D0002' has non-zero refcount '3' when unmounting
+// package", 3.300.1) if anyone still holds one: these templates were kept for good, so the second
+// mission of a session never loaded. Let go of here, just before that, when the level they were
+// made in is gone with every entity made from them. A restart loads the same level, which keeps
+// those entities (see OnSceneCleared), so there they stay.
+void SdkWorld::ReleaseOldTemplates(const std::string& p_NextScene) {
+    if ((!m_AiFactories && !m_UnseenFactories) || p_NextScene == m_TemplateScene)
+        return;
+
+    // How many still hold each, before and after: any left after is what stops the game.
+    std::string s_Counts;
+
+    for (auto* s_Keep : { &m_AiFactories, &m_UnseenFactories }) {
+        if (!*s_Keep)
+            continue;
+
+        const int s_Index = (*s_Keep)->blueprint.m_nResourceIndex.val;
+        const auto s_Holders = [s_Index] { return s_Index < 0 ? 0L : (*Globals::ResourceContainer)->m_resources[s_Index].refCount; };
+        const long s_Before = s_Holders();
+        s_Keep->reset();
+        s_Counts += " " + std::to_string(s_Before) + "->" + std::to_string(s_Holders());
+    }
+
+    m_TemplateScene.clear();
+
+    if (m_Trace)
+        m_Trace("scene: the last level's partner templates let go of (holders" + s_Counts + ")");
+}
+
 void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
+    ReleaseOldTemplates(p_Scene.scene);
     m_Scene = p_Scene;
     m_SceneLoading = IsMissionScene(p_Scene.scene);
     m_InScene = false;
@@ -826,19 +860,24 @@ constexpr const char* c_PartnerUnseenJson = "{\"tempHash\":\"00C0FFEE4A0D0003\",
 
 }
 
-// Each template is loaded once and its factories kept for good: released, the entity's data went
+// Each template is loaded once a level and its factories kept while it lasts: released, the entity's data went
 // with them and the game crashed reading the freed names, and a restart keeps the entities from
 // before it in the rebuilt mission.
-ZEntityRef SdkWorld::SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, QnFactories& p_Keep) {
-    if (!p_Keep.loaded) {
-        if (!SDK()->LoadQnEntity(ZString(std::string_view(p_Json)), p_Keep.blueprint, p_Keep.factory))
+ZEntityRef SdkWorld::SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, std::unique_ptr<QnFactories>& p_Keep) {
+    if (!p_Keep)
+        p_Keep = std::make_unique<QnFactories>();
+
+    if (!p_Keep->loaded) {
+        m_TemplateScene = m_Scene.scene;
+
+        if (!SDK()->LoadQnEntity(ZString(std::string_view(p_Json)), p_Keep->blueprint, p_Keep->factory))
             return {};
 
-        p_Keep.loaded = true;
+        p_Keep->loaded = true;
     }
 
     ZEntityRef s_Entity;
-    Functions::ZEntityManager_NewEntity->Call(Globals::EntityManager, s_Entity, ZString(std::string_view(p_Name)), p_Keep.factory, p_Parent, {}, -1);
+    Functions::ZEntityManager_NewEntity->Call(Globals::EntityManager, s_Entity, ZString(std::string_view(p_Name)), p_Keep->factory, p_Parent, {}, -1);
     return s_Entity;
 }
 
@@ -3220,6 +3259,7 @@ void SdkWorld::KillNpc(uint64_t p_Id) {
     if (s_Actor && !s_Actor->IsAlive() && Pacified(s_Actor)) {
         g_KilledDown.insert(s_Actor);
         CrashGuards::SetPuppet(s_Actor, true);
+        s_Actor->m_bHasAIIcon = false; // changed for CoopFreelancer: no knock-out icon over the dead
         m_DownForPartner.insert(p_Id);
 
         if (m_Trace)
@@ -4644,7 +4684,8 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
         auto& s_Body = s_It->second;
 
         if (s_New) {
-            s_Body.downAt = m_Now;
+            s_Body.downAt = s_Body.stillSince = m_Now;
+            s_Body.agreed = s_Body.last = s_Xf.pos;
             s_Body.hidden = s_Actor->m_bBodyHidden;
         }
 
@@ -4659,6 +4700,11 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
             // had put in a container, where it was last seen.
             s_Actor->m_bBlockDisguisePickup = true;
         }
+
+        // Changed for CoopFreelancer: knocked out first and then killed by the partner (a neck
+        // snapped after a choke): dead, so no knock-out icon, whatever the game sets again.
+        if (g_KilledDown.contains(s_Actor))
+            s_Actor->m_bHasAIIcon = false;
 
         // Stripped, by whatever the game does to strip it (the outfit itself often stays as it
         // was): told to the partner, unless it is their doing (see ApplyPeerBodyOutfit).
@@ -4699,12 +4745,21 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
         }
 
         // In our 47's hands (even right after the takedown).
-        if (s_Actor != m_RemoteVictim && (s_Actor->m_bIsBeingDragged || s_Actor->m_bIsBeingDumped))
+        if (s_Actor != m_RemoteVictim && (s_Actor->m_bIsBeingDragged || s_Actor->m_bIsBeingDumped)) {
+            // Changed for CoopFreelancer: where it was let go of (a dump's start, not its fall).
+            if (!s_Body.handled || (s_Actor->m_bIsBeingDragged && !s_Actor->m_bIsBeingDumped)) {
+                s_Body.letGoAt = s_Xf.pos;
+                s_Body.dumped = false;
+            }
+
+            s_Body.dumped = s_Body.dumped || s_Actor->m_bIsBeingDumped;
             s_Body.handled = true;
+        }
 
         // Where it fell, in each game its own way (a fall takes a few seconds): nothing to tell. The
-        // partner's victim moves with their stream.
-        if (m_Now - s_Body.downAt < 4.0 || s_Actor == m_RemoteVictim) {
+        // partner's victim moves with their stream. Changed for CoopFreelancer: not once our 47 has it
+        // (dumped within those seconds, where it ended up was taken as agreed and never told).
+        if ((m_Now - s_Body.downAt < 4.0 && !s_Body.handled) || s_Actor == m_RemoteVictim) {
             s_Body.agreed = s_Body.last = s_Xf.pos;
             s_Body.stillSince = m_Now;
             continue;
@@ -4732,23 +4787,33 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
         // partner's game hid it, and players saw bodies vanish that nobody had touched.
         const bool s_Moved = s_Body.handled && coop::Distance(s_Xf.pos, s_Body.agreed) > 1.5f && m_Now - s_Body.stillSince > 0.6;
 
-        // Put away (or out again) only counts when our 47 did it, as for a move.
-        if ((s_Hidden == s_Body.hidden || !s_Body.handled) && !s_Moved)
+        // Put away (or out again) only counts when our 47 did it, as for a move. Changed for
+        // CoopFreelancer: also for a while after it was told as moved (a container's lid closes a
+        // moment after the body rests), which used to be lost.
+        const bool s_Ours = s_Body.handled || m_Now < s_Body.oursUntil;
+
+        if ((s_Hidden == s_Body.hidden || !s_Ours) && !s_Moved)
             continue;
+
+        // Changed for CoopFreelancer: thrown over an edge. The partner's copy can't be pulled down
+        // there after it (it stayed lying in plain view), so it is told as put away.
+        const float s_Drop = s_Body.letGoAt.z - s_Xf.pos.z;
+        const bool s_Over = s_Moved && (s_Drop > 3.f || (s_Body.dumped && s_Drop > 1.2f));
 
         s_Body.hidden = s_Hidden;
         s_Body.agreed = s_Xf.pos;
-        s_Body.handled = false;
-        p_Out.push_back({ s_Id, static_cast<uint8_t>(coop::ItemFlag_Body | (s_Hidden ? coop::ItemFlag_BodyHidden : 0)), s_Xf });
+        s_Body.handled = s_Body.dumped = false;
+        s_Body.oursUntil = m_Now + 10.0;
+        p_Out.push_back({ s_Id, static_cast<uint8_t>(coop::ItemFlag_Body | (s_Hidden || s_Over ? coop::ItemFlag_BodyHidden : 0)), s_Xf });
 
         if (m_Trace)
-            m_Trace(std::string("body: ") + s_Actor->m_sActorName.c_str() + (s_Hidden ? " put away" : " moved") + ", told to the partner");
+            m_Trace(std::string("body: ") + s_Actor->m_sActorName.c_str() + (s_Hidden ? " put away" : s_Over ? " thrown over an edge" : " moved") + ", told to the partner");
     }
 
     // A body the game took out of the mission (disabled) after our 47 put it away somewhere (only
     // then: the game takes bodies out for other reasons too).
     for (auto& [s_Id, s_Body] : m_Bodies) {
-        if (s_Body.gone || s_Body.hidden || !s_Body.handled || m_NpcsById.contains(s_Id))
+        if (s_Body.gone || s_Body.hidden || (!s_Body.handled && m_Now >= s_Body.oursUntil) || m_NpcsById.contains(s_Id))
             continue;
 
         for (const auto& s_Entry : Globals::ActorManager->m_activatedActors) {
@@ -4813,6 +4878,7 @@ void SdkWorld::ApplyPeerBody(const coop::ItemChange& p_Change) {
         s_Body.agreed = s_Body.last = p_Change.xf.pos;
         s_Body.stillSince = m_Now;
         s_Body.handled = false;
+        s_Body.oursUntil = -100.0;
 
         if (m_Trace) {
             char s_Text[200];

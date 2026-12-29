@@ -50,6 +50,7 @@ int main() {
     CHECK(a.mod.m_World.toasts.back().text == "Bro needs you!"); CHECK(a.mod.m_World.engineEvents.size() == 1 && a.mod.m_World.engineEvents[0] == "Coop_Kill");
     b.mod.m_Session->SendMissionEvent("Cofl_Seed", "5"); run(.1); CHECK(a.mod.m_Seed == 111); // only the host decides the campaign
 
+    CHECK(!a.mod.m_World.sounds && !b.mod.m_World.sounds); // no Windows alert sound on notices
     // Levels: joined in the host's version, our own PC's parts kept; the safehouse never shared
     b.mod.m_Session->redirect = { "miami_host", { "targets_a", "intel_8cores" }, "h" };
     auto p = b.Load("assembly:/x/miami/mine", { ZString("targets_b"), ZString("intel_4cores") });
