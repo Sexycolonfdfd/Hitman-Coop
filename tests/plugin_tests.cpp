@@ -1,78 +1,77 @@
-// Runs two copies of the real plugin against the fake game, over real sockets.
+// Runs two copies of our plugin against a fake game and a fake engine, over the real socket.
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <thread>
-#include <IPluginInterface.h>
-#include "../src/CoopCore.h"
-#include "../src/UdpSocket.h"
 #include <unordered_map>
-#include <FakePartnerBody.h>
+#include <unordered_set>
+#include <IPluginInterface.h>
+#include <FakeEngine.h>
+#include "../src/CodeSocket.h"
+#include "../src/CoopCore.h"
 #define private public
 #include "../src/CoopFreelancer.h"
 #undef private
 #include "../src/CoopFreelancer.cpp"
 static int g_Fail = 0, g_Count = 0;
 #define CHECK(x) do { ++g_Count; if (!(x)) { ++g_Fail; std::printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
-struct World {
-    CoopFreelancer mod; ZEntitySceneContext ctx; ZHitman5Module module { &ctx }; ZActorManager actors; ZHitman5 hitman; ZSpatialEntity me; int seed;
-    ZEvergreenCampaignManager camp; std::vector<std::unique_ptr<ZActor>> npc;
-    World(const char* name, int s) : seed(s) { ctx.m_SceneInitParameters.m_SceneResource = "assembly:/_pro/scenes/missions/miami/scene.entity"; camp.m_rSeed.m_entityRef.seed = &seed; mod.Init(); mod.OnEngineInitialized();
-        snprintf(mod.m_Name, sizeof mod.m_Name, "%s", name); mod.m_SettingsLoaded = true; snprintf(mod.m_Code, sizeof mod.m_Code, "brothers"); snprintf(mod.m_Address, sizeof mod.m_Address, "127.0.0.1"); mod.m_Port = 47111; }
-    void Add(const char* n, uint64_t id, bool t) { npc.push_back(std::make_unique<ZActor>()); npc.back()->m_sActorName = n; npc.back()->ent.t.m_nEntityID = id; npc.back()->m_bContractTarget = t; auto* a = npc.back().get(); TEntityRef<ZActor> r; r.m_pInterfaceRef = a; r.m_entityRef.sp = &a->sp; r.m_entityRef.ent = &a->ent; actors.m_activatedActors.push_back(r); }
-    void Use() { Globals::Hitman5Module = &module; Globals::ActorManager = &actors; SDK()->player.m_pInterfaceRef = &hitman; SDK()->player.m_entityRef.sp = &me; }
-    void Frame() { Use(); mod.OnFrameUpdate({}); mod.OnDrawUI(true); }
-    void Server(const char* h) { ZOnlineVersionConfig c { h }; ZString out; Hooks::ZOnlineVersionConfig_GetConfigHost->Fire(&mod, &c, &out); CHECK(out.s == h); }
-    void GameEvent(const char* e, const char* who) { ZAchievementManagerSimple m; ZDynamicObject o { std::string("{\"Name\":\"") + e + "\",\"Value\":{\"ActorName\":\"" + who + "\"}}" }; Hooks::ZAchievementManagerSimple_OnEventSent->Fire(&mod, &m, 0u, o); }
+struct P {
+    CoopFreelancer mod; int seed; ZEvergreenCampaignManager camp; ZEntitySceneContext ctx;
+    P(const char* n, int s) : seed(s) { camp.m_rSeed.m_entityRef.seed = &seed; mod.Init(); mod.OnEngineInitialized(); mod.OnDrawUI(false); snprintf(mod.m_Name, 25, "%s", n); snprintf(mod.m_Code, 33, "brothers"); snprintf(mod.m_Address, 46, "127.0.0.1"); mod.m_Port = 47333; }
+    void Server(const char* h) { ZOnlineVersionConfig c { h }; ZString o; Hooks::ZOnlineVersionConfig_GetConfigHost->Fire(&mod, &c, &o); CHECK(o.s == h); }
     void Generate() { Hooks::ZEvergreenCampaignManager_OnGenerate->Fire(&mod, &camp); }
+    SSceneInitParameters Load(const char* s, std::vector<ZString> b = {}) { SSceneInitParameters p { s, b, "code" }; Hooks::ZEntitySceneContext_LoadScene->Fire(&mod, &ctx, p); return p; }
+    bool Event(const char* e) { ZAchievementManagerSimple m; ZDynamicObject o { std::string("{\"Name\":\"") + e + "\"}" }; return Hooks::ZAchievementManagerSimple_OnEventSent->Fire(&mod, &m, 0u, o); }
+    bool Linked() { return mod.m_Status.state == coop::SessionState::Connected; }
 };
 int main() {
     Hooks::ZOnlineVersionConfig_GetConfigHost->orig = [](ZOnlineVersionConfig* c, ZString* o) { *o = c->host; return o; };
-    Globals::GameLoopManager = new ZGameLoopManager;
-    World a("Me", 111), b("Bro", 222);
-    auto run = [&](double s) { for (int i = 0; i < s * 100; ++i) { a.Frame(); b.Frame(); std::this_thread::sleep_for(std::chrono::milliseconds(10)); } };
+    P a("Me", 111), b("Bro", 222);
+    auto run = [&](double s) { for (int i = 0; i < s * 100; ++i) { a.mod.OnFrameUpdate({}); b.mod.OnFrameUpdate({}); a.mod.OnDrawUI(true); std::this_thread::sleep_for(std::chrono::milliseconds(10)); } };
 
-    // Locked until a private server is seen, and on the official server
-    a.mod.Start(true); CHECK(!a.mod.m_Session);
-    a.Server("https://config.hitman.io"); a.mod.Start(true); CHECK(!a.mod.m_Session);
+    a.mod.Start(true); CHECK(!a.mod.m_Session);                                  // locked before any server is seen
+    a.Server("https://config.hitman.io"); a.mod.Start(true); CHECK(!a.mod.m_Session); run(.05); CHECK(a.mod.m_World.poses == 0); // and on the official one
     a.Generate(); CHECK(a.seed == 111);
     a.Server("http://127.0.0.1"); b.Server("http://127.0.0.1");
-    a.mod.Start(true); b.mod.Start(false); CHECK(a.mod.m_Session && b.mod.m_Session);
-    b.Generate(); CHECK(b.seed == 222); // no host campaign yet: left alone
-    run(1); CHECK(a.mod.m_Session->Connected() && b.mod.m_Session->Connected());
+    snprintf(b.mod.m_Code, 33, "abc"); b.mod.Start(false); CHECK(!b.mod.m_Session); // code too short
+    a.mod.Start(true); snprintf(b.mod.m_Code, 33, "wrong one"); b.mod.Start(false); run(.3);
+    CHECK(!a.Linked() && !b.Linked() && a.mod.m_Message.find("don't match") != std::string::npos);
+    snprintf(b.mod.m_Code, 33, "brothers"); b.mod.Start(false); b.Generate(); CHECK(b.seed == 222); // host has no campaign yet
+    run(.3); CHECK(a.Linked() && b.Linked() && b.mod.m_Status.peerName == "Me");
+    a.Generate(); run(.2); b.Generate(); CHECK(a.seed == 111 && b.seed == 111);
+    // Campaign again after the partner relinks
+    b.mod.Stop("x"); CHECK(!b.mod.m_HasSeed); run(.1); a.mod.m_WasConnected = false; b.mod.Start(false); run(.4); CHECK(b.mod.m_HasSeed && b.mod.m_Seed == 111);
+    // The joining side retries by itself, and keeps the campaign
+    b.mod.m_Session->st.state = coop::SessionState::Failed; b.mod.m_Session->sock = cofl::CodeSocket::Open(0, "zzzz", b.mod.m_Message); run(.1); CHECK(b.mod.m_RetryAt > 0); b.mod.m_RetryAt = 1; run(.4); CHECK(b.Linked() && b.mod.m_Seed == 111);
 
-    a.Generate(); run(.5); b.Generate(); CHECK(a.seed == 111 && b.seed == 111);
+    b.mod.m_Session->SendMissionEvent("Cofl_Call", ""); b.mod.m_Session->SendMissionEvent("Coop_Kill", "x"); run(.2);
+    CHECK(a.mod.m_World.toasts.back().text == "Bro needs you!"); CHECK(a.mod.m_World.engineEvents.size() == 1 && a.mod.m_World.engineEvents[0] == "Coop_Kill");
+    b.mod.m_Session->SendMissionEvent("Cofl_Seed", "5"); run(.1); CHECK(a.mod.m_Seed == 111); // only the host decides the campaign
 
-    for (World* w : { &a, &b }) { w->Add("Target One", 5, true); w->Add("Target Two", 6, true); w->Add("Guard", 7, false); w->Add("John Doe", 8, false); w->Add("John Doe", 9, false); w->Add("Twin", 10, false); w->Add("Twin", 10, false); w->Add("Cook", 11, false); }
-    a.me.p = { 0, 0, 0 }; b.me.p = { 3, 4, 0 }; run(3.5);
-    IRenderer r; a.mod.OnDraw3D(&r); CHECK(r.texts.size() == 1 && r.texts[0] == "Bro  5 m");
-    CHECK(a.mod.m_Body.shown && b.mod.m_Body.shown && a.mod.m_Body.at.pos.y == 4 && a.mod.m_Body.poses > 40 && a.mod.m_Body.skeleton.size() == 3 && a.mod.m_Body.wearing.variation == 2);
-    a.mod.m_ShowPartner = false; run(.1); CHECK(!a.mod.m_Body.shown); a.mod.m_ShowPartner = true;
+    // Levels: joined in the host's version, our own PC's parts kept; the safehouse never shared
+    b.mod.m_Session->redirect = { "miami_host", { "targets_a", "intel_8cores" }, "h" };
+    auto p = b.Load("assembly:/x/miami/mine", { ZString("targets_b"), ZString("intel_4cores") });
+    CHECK(p.m_SceneResource.s == "miami_host" && p.m_aAdditionalBrickResources.size() == 2 && p.m_aAdditionalBrickResources[0].s == "targets_a" && p.m_aAdditionalBrickResources[1].s == "intel_4cores");
+    CHECK(b.mod.m_Session->busy == 120); run(.1); CHECK(b.mod.m_World.in && b.mod.m_Status.synced);
+    p = b.Load("assembly:/_pro/scenes/missions/snug/mine"); CHECK(p.m_SceneResource.s == "assembly:/_pro/scenes/missions/snug/mine"); run(.1); CHECK(!b.mod.m_World.in && !b.mod.m_Status.synced);
+    b.mod.m_Session->redirect = { "assembly:/_pro/scenes/missions/snug/host", {}, "" }; p = b.Load("assembly:/x/miami/mine"); CHECK(p.m_SceneResource.s == "assembly:/x/miami/mine"); run(.1); CHECK(b.mod.m_Status.synced);
+    Hooks::ZLevelManager_SetGameState->Fire(&b.mod, nullptr, ZLevelManager::EGameState::EGS_Playing); run(.05); CHECK(b.mod.m_Session->busy == 0);
 
-    auto& kills = Functions::ZActor_KillActor->calls;
-    // Kill sharing off: told, but nothing dies
-    b.mod.m_ShareKills = false; a.npc[0]->dead = true; a.GameEvent("Kill", "Target One"); run(.6); CHECK(!b.npc[0]->dead && kills == 0); b.mod.m_ShareKills = true;
-    // A target, both ways, no echo
-    b.npc[1]->dead = true; b.GameEvent("Kill", "Target Two"); run(1); CHECK(a.npc[1]->dead && kills == 1);
-    // A guard knocked out stays a knock-out
-    a.npc[2]->dead = true; a.GameEvent("Pacify", "Guard"); run(1); CHECK(b.npc[2]->dead && kills == 1 && PartnerBody::knockOuts == 1);
-    // The right John Doe of two, by id
-    a.npc[4]->dead = true; a.GameEvent("Kill", "John Doe"); run(1); CHECK(b.npc[4]->dead && !b.npc[3]->dead && kills == 2);
-    // Two that can't be told apart: nothing happens
-    a.npc[5]->dead = true; a.GameEvent("Kill", "Twin"); run(1); CHECK(!b.npc[5]->dead && !b.npc[6]->dead && kills == 2);
-    // Went down with no kill event (scripted): not shared
-    a.npc[7]->dead = true; run(3.5); CHECK(!b.npc[7]->dead && kills == 2);
-    // Guard alerts are off until switched on
-    CHECK(b.mod.m_Body.alerts == 0); a.mod.m_ShareAlerts = b.mod.m_ShareAlerts = true; run(.5); CHECK(b.mod.m_Body.alerts > 0);
+    IRenderer r; b.mod.OnDraw3D(&r); CHECK(r.texts.size() == 1 && r.texts[0] == "Me  5 m");
+    // Hits and events
+    auto& s = *b.mod.m_Session; s.claims.clear(); ZActor npc; SHitInfo hit; CHECK(!Hooks::ZActor_YouGotHit->Fire(&b.mod, &npc, hit)); CHECK(s.claims.size() == 1);
+    b.mod.m_World.isPartner = true; CHECK(Hooks::ZActor_YouGotHit->Fire(&b.mod, &npc, hit)); b.mod.m_World.isPartner = false; // the partner can't be hurt
+    b.mod.m_World.named = { 9 }; b.Event("Investigate"); CHECK(s.claims.back() == 9); size_t n = s.claims.size(); b.Event("BodyFound"); CHECK(s.claims.size() == n);
+    s.out.clear(); b.Event("Kill"); CHECK(s.out.size() == 1 && b.mod.m_World.noted == 1);
+    b.mod.m_World.partnerKill = true; CHECK(!b.Event("Kill") && s.out.size() == 1); b.mod.m_IgnorePartnerKills = true; CHECK(b.Event("Kill")); b.mod.m_World.partnerKill = false; CHECK(!b.Event("Kill"));
+    // Alert levels
+    ZKnowledge k; int got = -1; Hooks::ZKnowledge_SetGameTension->orig = [&](ZKnowledge*, EGameTension t) { got = (int)t; };
+    auto T = [&](EGameTension t) { return Hooks::ZKnowledge_SetGameTension->Fire(&b.mod, &k, t); };
+    CHECK(!T(EGameTension::EGT_Searching)); CrashGuards::floor = 3; CHECK(T(EGameTension::EGT_Ambient) && got == 3); CrashGuards::floor = 0; CrashGuards::standIn = true; CHECK(T(EGameTension::EGT_Searching) && got == 1); CHECK(!T(EGameTension::EGT_Undefined)); CrashGuards::standIn = false;
+    b.mod.m_PauseTogether = false; run(.05); CHECK(!b.mod.m_World.pause);
 
-    // Different level: no marker
-    b.ctx.m_SceneInitParameters.m_SceneResource = "assembly:/_pro/scenes/other.entity"; run(.3); r.texts.clear(); a.mod.OnDraw3D(&r); CHECK(r.texts.empty() && !a.mod.m_Body.shown);
-    // The safehouse: nobody is spawned there
-    for (World* w : { &a, &b }) w->ctx.m_SceneInitParameters.m_SceneResource = "assembly:/_pro/scenes/missions/snug/scene.entity"; run(.3); CHECK(!a.mod.m_Body.shown);
-    // Switching to the official server unlinks at once
-    a.Server("https://config.hitman.io"); CHECK(!a.mod.m_Session && !a.mod.m_Socket);
-    run(.3); CHECK(b.mod.m_Session && !b.mod.m_Session->Connected());
+    a.Server("https://config.hitman.io"); CHECK(!a.mod.m_Session );     // official servers: unlinks at once
     std::printf("%d checks, %d failed\n", g_Count, g_Fail); return g_Fail != 0;
 }

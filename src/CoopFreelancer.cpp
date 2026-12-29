@@ -1,12 +1,18 @@
-// CoopFreelancer: links two HITMAN World of Assassination games for Freelancer.
-// The partner's character and the kill/knock-out handling are based on
-// HITMAN Co-op by Jordan Rodrigues (see PartnerBody.h and vendor/hitman-coop).
-// Uses ZHMModSDK by Orfeas Zafeiris and contributors (GPL-3.0). The campaign
-// seed and actor-kill calls follow the SDK's FreelancerSeeder and FreeCam mods.
-// SPDX-License-Identifier: GPL-3.0-or-later
+// CoopFreelancer. Its sync engine is HITMAN Co-op by Jordan Rodrigues
+// (https://github.com/JordanRodrigues021/hitman-coop), GPL-3.0 with additional terms, see
+// vendor/hitman-coop/LICENSE. This is not the official HITMAN Co-op and is not made, supported
+// or endorsed by Jordan Rodrigues. The way the engine is connected to the game here follows its
+// HitmanCoop.cpp, Copyright (C) 2026 Jordan Rodrigues; changed for CoopFreelancer, December 2026.
+//
+// Also uses ZHMModSDK by Orfeas Zafeiris and contributors (GPL-3.0); the campaign seed follows
+// its FreelancerSeeder mod.
 #include "CoopFreelancer.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <exception>
+#include <unordered_set>
 #include <vector>
 
 #include <Functions.h>
@@ -20,13 +26,63 @@
 #include <Glacier/ZEvergreenCampaignManager.h>
 #include <Glacier/ZGameLoopManager.h>
 #include <Glacier/ZHitman5.h>
+#include <Glacier/ZItem.h>
+#include <Glacier/ZLevelManager.h>
 #include <Glacier/ZModule.h>
 #include <Glacier/ZObject.h>
 #include <Glacier/ZScene.h>
-#include <Glacier/ZSetpieceEntity.h>
 #include <Glacier/ZSpatialEntity.h>
 
+#ifndef COFL_FAKE_GAME
+#include "BlackBox.h"
+#include "CrashGuards.h"
+#include "GamePause.h"
+#include "Log.h"
+#include "PoseHook.h"
+#include "WorldScript.h"
+#endif
+
 using Lock = std::lock_guard<std::recursive_mutex>;
+
+namespace {
+std::string Text(const ZString& p_String) { return std::string(p_String.c_str(), p_String.size()); }
+
+std::string LogFolder() {
+#ifdef COFL_FAKE_GAME
+    return "/tmp/";
+#else
+    char s_Exe[MAX_PATH] {};
+    GetModuleFileNameA(nullptr, s_Exe, MAX_PATH);
+    std::string s_Path(s_Exe);
+    return s_Path.substr(0, s_Path.find_last_of("\\/") + 1) + "mods\\";
+#endif
+}
+
+// Parts of the game the engine can't work without. If this game version lacks one, co-op stays off.
+std::string MissingParts() {
+    std::string s_Missing;
+#ifndef COFL_FAKE_GAME
+    const auto Need = [&](bool p_Found, const char* p_Name) { if (!p_Found) s_Missing += (s_Missing.empty() ? "" : ", ") + std::string(p_Name); };
+    Need(Globals::GameLoopManager != nullptr, "game loop");
+    Need(Globals::TypeRegistry && *Globals::TypeRegistry, "type registry");
+    Need(Globals::Hitman5Module != nullptr, "game module");
+    Need(Globals::ActorManager != nullptr, "actor manager");
+    Need(Globals::EntityManager != nullptr, "entity manager");
+    Need(Globals::ResourceManager != nullptr, "resource manager");
+    Need(Globals::ResourceContainer && *Globals::ResourceContainer, "resource container");
+    Need(Globals::ContentKitManager != nullptr, "content kits");
+    Need(Functions::ZEntityManager_NewEntity->Exists(), "entity spawning");
+    Need(Functions::ZActor_SetOutfit->Exists(), "outfits");
+    Need(Functions::ZActor_KillActor->Exists(), "NPC deaths");
+    Need(Functions::ZDynamicObject_ToString->Exists(), "mission events");
+#endif
+    return s_Missing;
+}
+}
+
+double CoopFreelancer::Now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 CoopFreelancer::~CoopFreelancer() {
     if (m_Registered) {
@@ -34,36 +90,46 @@ CoopFreelancer::~CoopFreelancer() {
         Globals::GameLoopManager->UnregisterFrameUpdate(s_Delegate, 1, EUpdateMode::eUpdateAlways);
     }
     Lock s_Lock(m_Mutex);
-    Stop();
-    m_Body.Uninstall();
+    Stop("Game closing");
+    PoseHook::Uninstall();
+    CrashGuards::Uninstall();
 }
 
 void CoopFreelancer::Init() {
+    CoopLog::SetGameClock(&CoopFreelancer::Now);
+    BlackBox::SetClock(&CoopFreelancer::Now);
+    CoopLog::Open(LogFolder() + "CoopFreelancer.log", LogFolder() + "CoopFreelancer-previous.log");
+    CoopLog::Info("start", std::string("CoopFreelancer v") + cofl::kVersion + ", sync engine: HITMAN Co-op by Jordan Rodrigues");
+
+    const int s_Patches = CrashGuards::Install();
+    CoopLog::Info("start", "game patches " + std::to_string(s_Patches) + " of " + std::to_string(CrashGuards::Count()) + ": " + CrashGuards::Report());
+
+    m_World.SetTrace([](const std::string& p_Text) { CoopLog::Info("world", p_Text); });
+    m_World.m_EventHook = [this](const std::string& p_Name, const std::string& p_Text) { return OnPartnerMessage(p_Name, p_Text); };
+    WorldScript::SetShared(true);
+
     Hooks::ZOnlineVersionConfig_GetConfigHost->AddDetour(this, &CoopFreelancer::OnGetConfigHost);
     Hooks::ZEvergreenCampaignManager_OnGenerate->AddDetour(this, &CoopFreelancer::OnGenerateCampaign);
+    Hooks::ZEntitySceneContext_LoadScene->AddDetour(this, &CoopFreelancer::OnLoadScene);
     Hooks::ZEntitySceneContext_ClearScene->AddDetour(this, &CoopFreelancer::OnClearScene);
-    Hooks::ZAchievementManagerSimple_OnEventSent->AddDetour(this, &CoopFreelancer::OnEventSent);
+    Hooks::SignalOutputPin->AddDetour(this, &CoopFreelancer::OnSignalOutputPin);
+    Hooks::ZActor_YouGotHit->AddDetour(this, &CoopFreelancer::OnActorHit);
+    Hooks::ZHM5ItemWeapon_FireProjectiles->AddDetour(this, &CoopFreelancer::OnFireProjectiles);
+    Hooks::ZActor_SetOutfit->AddDetour(this, &CoopFreelancer::OnActorSetOutfit);
     Hooks::ZKnowledge_SetGameTension->AddDetour(this, &CoopFreelancer::OnSetGameTension);
-
-    m_Body.say = [this](const std::string& p_Text) { Say(p_Text); };
-    m_Body.trace = [](const std::string& p_Text) { Logger::Info("[CoopFreelancer] {}", p_Text); };
-    m_Body.Install();
+    Hooks::ZAchievementManagerSimple_OnEventSent->AddDetour(this, &CoopFreelancer::OnEventSent);
+    Hooks::ZLevelManager_SetGameState->AddDetour(this, &CoopFreelancer::OnSetGameState);
+    Hooks::ZGameUIManagerEntity_TryOpenMenu->AddDetour(this, &CoopFreelancer::OnTryOpenMenu);
 }
 
 void CoopFreelancer::OnEngineInitialized() {
+    m_Missing = MissingParts();
+    if (!m_Missing.empty()) CoopLog::Error("start", "co-op stays off, this game version lacks: " + m_Missing);
+    if (!Globals::GameLoopManager) return;
+
     const ZMemberDelegate<CoopFreelancer, void(const SGameUpdateEvent&)> s_Delegate(this, &CoopFreelancer::OnFrameUpdate);
     Globals::GameLoopManager->RegisterFrameUpdate(s_Delegate, 1, EUpdateMode::eUpdateAlways);
     m_Registered = true;
-}
-
-double CoopFreelancer::Now() const {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - m_Start).count();
-}
-
-void CoopFreelancer::Say(const std::string& p_Text) {
-    Logger::Info("[CoopFreelancer] {}", p_Text);
-    m_Toasts.push_back({ p_Text, Now() + 6.0 });
-    if (m_Toasts.size() > 5) m_Toasts.pop_front();
 }
 
 // --- Safety lock -----------------------------------------------------------
@@ -72,17 +138,15 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZString*, OnGetConfigHost, ZOnlineVersionCo
     p_Hook->CallOriginal(th, out);
 
     Lock s_Lock(m_Mutex);
-    const std::string s_Host(out->c_str(), out->size());
-    if (s_Host != m_ServerSeen)
-        Logger::Info("[CoopFreelancer] Game server: {}", s_Host);
+    const std::string s_Host = Text(*out);
+    if (s_Host != m_ServerSeen) CoopLog::Info("lock", "game server: " + s_Host);
     m_ServerSeen = s_Host;
     m_PrivateServer = cofl::IsLocalServer(s_Host);
 
     if (!m_PrivateServer && m_Session) {
-        Stop();
+        Stop("The game left the private server");
         Say("Unlinked: the game is not using your Peacock server.");
     }
-
     return HookResult<ZString*>(HookAction::Return(), out);
 }
 
@@ -94,278 +158,394 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZEvergreenCampaignManager*, OnGenerateCampa
     if (m_PrivateServer && m_Session) {
         auto& s_SeedEntity = th->m_rSeed.m_entityRef;
 
-        if (m_Session->IsHost()) {
+        if (m_Host) {
             m_Seed = s_SeedEntity.GetProperty<int>("m_nValue").Get();
             m_HasSeed = true;
+            SendSeed();
             Say("New campaign shared. Your partner can start theirs now.");
         }
-        else if (m_Session->Connected() && m_Session->remote.hasSeed) {
-            m_Seed = m_Session->remote.seed;
-            m_HasSeed = true;
+        else if (m_HasSeed && m_Status.state == coop::SessionState::Connected) {
             s_SeedEntity.SignalInputPin("SetValue", ZObjectRef::From(m_Seed));
             Say("Using your partner's campaign.");
         }
-        else {
-            Say("Not using a shared campaign: the host has to start one first.");
-        }
+        else Say("Not using a shared campaign: the host has to start one first.");
     }
-
     return { HookAction::Continue() };
 }
 
-DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th, bool p_FullyUnload) {
-    Lock s_Lock(m_Mutex);
-    m_Watch.Reset();
-    m_ActorsById.clear();
-    m_Body.SceneCleared();
-    m_LevelSince = -1;
-    if (m_Session) m_Session->local.sceneHash = 0;
-    return HookResult<void>(HookAction::Continue());
+void CoopFreelancer::SendSeed() {
+    if (m_Session && m_Host && m_HasSeed) m_Session->SendMissionEvent("Cofl_Seed", std::to_string(m_Seed));
 }
 
-// The game's own Kill and Pacify events tell a murder from a knock-out.
-DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnEventSent, ZAchievementManagerSimple* th, uint32_t p_Index, const ZDynamicObject& p_Event) {
-    Lock s_Lock(m_Mutex);
-    if (m_Session) {
-        ZString s_Text;
-        Functions::ZDynamicObject_ToString->Call(const_cast<ZDynamicObject*>(&p_Event), s_Text);
-        const std::string s_Json(s_Text.c_str(), s_Text.size());
-        const std::string s_Name = cofl::JsonString(s_Json, "Name");
-        if (s_Name == "Kill" || s_Name == "Pacify")
-            m_Watch.NoteEvent(Now(), s_Name == "Pacify", cofl::JsonString(s_Json, "ActorName"));
+// Messages of our own, sent among the engine's. True when it was one.
+bool CoopFreelancer::OnPartnerMessage(const std::string& p_Name, const std::string& p_Text) {
+    if (p_Name == "Cofl_Seed") {
+        if (const auto s_Seed = cofl::ParseSeed(p_Text); s_Seed && !m_Host) {
+            if (!m_HasSeed || m_Seed != *s_Seed) Say("Your partner's campaign is ready. You can start a new Freelancer campaign now.");
+            m_Seed = *s_Seed;
+            m_HasSeed = true;
+        }
+        return true;
     }
-    return HookResult<void>(HookAction::Continue());
-}
-
-// Runs on the game's AI threads, so it takes no lock and touches nothing of ours.
-DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetGameTension, ZKnowledge* th, EGameTension p_Tension) {
-    const auto s_Allowed = static_cast<EGameTension>(PartnerBody::AdjustAlert(th, static_cast<int32_t>(p_Tension)));
-    if (s_Allowed == p_Tension) return HookResult<void>(HookAction::Continue());
-    p_Hook->CallOriginal(th, s_Allowed);
-    return HookResult<void>(HookAction::Return());
+    if (p_Name == "Cofl_Call") {
+        m_World.NotifyAs(SdkWorld::ToastKind::Warning, m_Status.peerName + " needs you!");
+        return true;
+    }
+    return false;
 }
 
 // --- Linking ---------------------------------------------------------------
 
 void CoopFreelancer::Start(bool p_Host) {
-    Stop();
-    if (!m_PrivateServer) return;
+    if (!m_PrivateServer || !m_Missing.empty()) return;
+    Stop("Starting a new session");
 
     const std::string s_Code = m_Code;
-    if (s_Code.size() < 4) { m_Status = "Pick a join code of at least 4 characters."; return; }
-    if (m_Port < 1024 || m_Port > 65535) { m_Status = "Port must be between 1024 and 65535."; return; }
+    if (s_Code.size() < 4) { m_Message = "Pick a join code of at least 4 characters."; return; }
+    if (m_Port < 1024 || m_Port > 65535) { m_Message = "Port must be between 1024 and 65535."; return; }
 
-    cofl::Endpoint s_Remote = 0;
-    if (!p_Host) {
-        s_Remote = cofl::UdpSocket::ParseAddress(m_Address, static_cast<uint16_t>(m_Port));
-        if (!s_Remote) { m_Status = "Type the host's IP address, like 192.168.1.20."; return; }
-    }
+    coop::Endpoint s_Remote;
+    s_Remote.port = static_cast<uint16_t>(m_Port);
+    if (!p_Host && !cofl::CodeSocket::ParseIp(m_Address, s_Remote.ip)) { m_Message = "Type the host's IP address, like 192.168.1.20."; return; }
 
     std::string s_Error;
-    m_Socket = cofl::UdpSocket::Open(p_Host ? static_cast<uint16_t>(m_Port) : 0, s_Error);
-    if (!m_Socket) { m_Status = s_Error; return; }
+    auto s_Socket = cofl::CodeSocket::Open(p_Host ? static_cast<uint16_t>(m_Port) : 0, s_Code, s_Error);
+    if (!s_Socket) { m_Message = s_Error; return; }
 
-    m_HasSeed = false;
-    m_Session = std::make_unique<cofl::Session>(
-        p_Host, s_Code, std::random_device {}(), s_Remote,
-        [this](cofl::Endpoint p_To, const std::vector<uint8_t>& p_Data) { if (m_Socket) m_Socket->Send(p_To, p_Data); }
-    );
-    m_Session->local.name = m_Name;
-    m_Session->onPose = [this](double p_Now, uint32_t p_Ms, const coop::Pose& p_Pose) { m_Body.PushPose(p_Now, p_Ms, p_Pose); };
-    m_Session->onSkeleton = [this](const std::vector<int16_t>& p_Parents) { m_Body.SetSkeleton(p_Parents); };
-    m_Session->onAlerts = [this](double, const std::vector<cofl::Alert>& p_Alerts) {
-        if (m_ShareAlerts && m_Session->local.sceneHash && m_Session->local.sceneHash == m_Session->remote.sceneHash)
-            m_Body.ApplyAlerts(m_ActorsById, p_Alerts);
-    };
-    m_Status = p_Host ? "Waiting for your partner..." : "Connecting...";
+    coop::SessionConfig s_Config;
+    s_Config.playerName = m_Name[0] ? m_Name : "Player";
+    s_Config.modVersion = cofl::kVersion;
 
-    SetSetting("coop", "name", std::string(m_Name));
-    SetSetting("coop", "address", std::string(m_Address));
-    SetSettingInt("coop", "port", m_Port);
+    m_Host = p_Host;
+    m_WrongCode = s_Socket->WrongCode();
+    m_Session = std::make_unique<coop::Session>(m_World, s_Config);
+    if (p_Host) m_Session->Host(std::move(s_Socket));
+    else m_Session->Join(std::move(s_Socket), s_Remote, Now());
+    m_Message = p_Host ? "Waiting for your partner..." : "Connecting...";
 }
 
-void CoopFreelancer::SaveOptions() {
-    SetSettingBool("coop", "share_kills", m_ShareKills);
-    SetSettingBool("coop", "show_partner", m_ShowPartner);
-    SetSettingBool("coop", "copy_moves", m_CopyMoves);
-    SetSettingBool("coop", "share_alerts", m_ShareAlerts);
-}
-
-void CoopFreelancer::Stop() {
-    if (m_Session) m_Session->Goodbye();
+void CoopFreelancer::Stop(const std::string& p_Why) {
+    if (m_Session) {
+        // Puts the partner's NPCs back in our game's hands and takes their character away.
+        try { if (m_Session->Active()) m_Session->Leave(p_Why, Now()); }
+        catch (const std::exception&) {}
+    }
     m_Session.reset();
-    m_Socket.reset();
-    m_Watch.Reset();
-    m_Body.ForgetPartner(); // hidden on the next frame
+    m_WrongCode.reset();
+    m_Status = {};
     m_WasConnected = false;
-    m_Status = "Not linked.";
+    m_HasSeed = false;
+    m_RetryAt = -1;
+    m_BusyTold = false;
+    m_Message = "Not linked.";
+}
+
+// --- What the engine hears from the game ---------------------------------------
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnLoadScene, ZEntitySceneContext* th, SSceneInitParameters& p_Parameters) {
+    Lock s_Lock(m_Mutex);
+
+    coop::SceneDesc s_Scene;
+    s_Scene.scene = Text(p_Parameters.m_SceneResource);
+    s_Scene.codename = Text(p_Parameters.m_CodeNameHint);
+    for (const auto& s_Brick : p_Parameters.m_aAdditionalBrickResources) s_Scene.bricks.push_back(Text(s_Brick));
+
+    const bool s_Safehouse = cofl::IsSafehouse(s_Scene.scene);
+    coop::SceneDesc s_Theirs;
+
+    // Joining a level where the host already is: load exactly their version of it (same targets
+    // and people). Never to another location, and never their safehouse.
+    if (m_Session && !s_Safehouse && SdkWorld::IsMissionScene(s_Scene.scene) && m_Session->RedirectFor(s_Scene, s_Theirs) &&
+        !cofl::IsSafehouse(s_Theirs.scene)) {
+        std::string s_Lower = s_Theirs.scene;
+        for (char& c : s_Lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        const auto& s_Chunks = SDK()->GetChunkIndicesForRuntimeResourceId(ZRuntimeResourceID::FromString("[" + s_Lower + "].pc_entitytype"));
+
+        if (s_Chunks.size() == 0) Say("Your game doesn't have the host's version of this level, so you stay in yours.");
+        else {
+            for (const uint32_t s_Chunk : s_Chunks)
+                if (!SDK()->IsChunkMounted(s_Chunk)) SDK()->MountChunk(s_Chunk);
+
+            // The host's level parts, but our own PC's performance ones.
+            std::vector<std::string> s_Bricks;
+            for (const auto& s_Brick : s_Theirs.bricks) if (!coop::SceneDesc::IsMachineBrick(s_Brick)) s_Bricks.push_back(s_Brick);
+            for (const auto& s_Brick : s_Scene.bricks) if (coop::SceneDesc::IsMachineBrick(s_Brick)) s_Bricks.push_back(s_Brick);
+            s_Theirs.bricks = s_Bricks;
+
+            p_Parameters.m_SceneResource = ZString(s_Theirs.scene);
+            p_Parameters.m_aAdditionalBrickResources.clear();
+            for (const auto& s_Brick : s_Theirs.bricks) p_Parameters.m_aAdditionalBrickResources.push_back(ZString(s_Brick));
+            p_Parameters.m_CodeNameHint = ZString(s_Theirs.codename);
+            s_Scene = s_Theirs;
+            Say("Loading the same version of the level as " + m_Status.peerName + ".");
+        }
+    }
+
+    std::string s_List;
+    for (const auto& s_Brick : s_Scene.bricks) s_List += (s_List.empty() ? "" : ", ") + s_Brick;
+    CoopLog::Info("scene", "loading " + s_Scene.scene + " with: " + (s_List.empty() ? "nothing extra" : s_List));
+
+    if (m_Session) { // the load may stall our game: the partner waits instead of timing us out
+        m_Session->NotifyBusy(Now(), 120, coop::LoadStage_Loading, s_Scene.scene);
+        m_BusyTold = true;
+        m_BusyToldAt = Now();
+    }
+
+    // The safehouse is passed on as if it were a menu, so nothing in it is shared.
+    if (s_Safehouse) s_Scene = { "assembly:/_pro/scenes/frontend/safehouse.entity", {}, "" };
+    m_World.OnSceneLoading(s_Scene);
+    return HookResult<bool>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th, bool p_FullyUnload) {
+    Lock s_Lock(m_Mutex);
+    if (m_Session) {
+        if (m_World.IsInScene()) m_Session->OnLocalSceneUnloaded();
+        m_Session->NotifyBusy(Now(), 90, coop::LoadStage_Clearing, m_World.CurrentScene().scene);
+        m_BusyTold = true;
+        m_BusyToldAt = Now();
+    }
+    m_World.OnSceneCleared();
+    return HookResult<void>(HookAction::Continue());
+}
+
+// Every output pin any entity signals, on any thread: all but the level's interactions are turned
+// away at once by WorldScript.
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnSignalOutputPin, ZEntityRef p_Entity, uint32_t p_PinId, const ZObjectRef& p_Data) {
+    const bool s_HasData = !p_Data.IsEmpty();
+    const char* s_Type = s_HasData && p_Data.GetTypeID() && p_Data.GetTypeID()->GetTypeInfo() ? p_Data.GetTypeID()->GetTypeInfo()->pszTypeName : nullptr;
+    const WorldScript::ValueKind s_Kind = s_HasData ? WorldScript::KindOf(s_Type) : WorldScript::Value_None;
+    uint32_t s_Bits = 0;
+
+    if (s_Kind == WorldScript::Value_Bool) s_Bits = p_Data.GetData() && *static_cast<const uint8_t*>(p_Data.GetData()) ? 1 : 0;
+    else if (s_Kind != WorldScript::Value_None && s_Kind != WorldScript::Value_Other && p_Data.GetData())
+        std::memcpy(&s_Bits, p_Data.GetData(), sizeof(s_Bits));
+
+    WorldScript::OnOutputPin(p_Entity.m_pObj, p_PinId, s_Kind, s_Bits, s_Type);
+    return HookResult<bool>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnActorHit, IBaseCharacter* th, const SHitInfo& p_Hit) {
+    // The partner's character can't be hurt here: their own game decides what happens to them.
+    if (m_World.IsPartnerActor(static_cast<ZActor*>(th))) return HookResult<bool>(HookAction::Return(), false);
+
+    // An NPC our 47 hits is run by our game from this moment, so it reacts.
+    if (m_World.HitByOurPlayer(&p_Hit)) {
+        Lock s_Lock(m_Mutex);
+        if (m_Session && m_Status.synced)
+            if (const uint64_t s_Id = m_World.NpcIdOf(static_cast<ZActor*>(th)); s_Id != 0) m_Session->ClaimNpc(s_Id, Now());
+    }
+    return HookResult<bool>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bool p_MayStartSound) {
+    if (th) {
+        const auto s_Local = SDK()->GetLocalPlayer();
+        if (s_Local && th->m_pOwner == s_Local.m_entityRef) m_World.OnOwnShot(); // guards in earshot come and look
+    }
+    return HookResult<bool>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnActorSetOutfit, ZActor* th, TEntityRef<ZGlobalOutfitKit> p_Outfit, int32_t p_Charset,
+    int32_t p_Variation, bool p_Nude) {
+    m_World.OnActorOutfitSet(th, p_Outfit.m_pInterfaceRef, p_Charset, p_Variation, p_Nude);
+    return HookResult<void>(HookAction::Continue());
+}
+
+// Runs on the game's AI threads, so it takes no lock.
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetGameTension, ZKnowledge* th, EGameTension p_Tension) {
+    if (p_Tension == EGameTension::EGT_Undefined) return HookResult<void>(HookAction::Continue());
+
+    EGameTension s_Use = p_Tension;
+    if (CrashGuards::IsStandInKnowledge(th)) s_Use = EGameTension::EGT_Ambient; // the partner's character stays calm
+    else if (const int32_t s_Floor = CrashGuards::AlertFloor(th); s_Floor > static_cast<int32_t>(p_Tension)) s_Use = static_cast<EGameTension>(s_Floor);
+
+    if (s_Use == p_Tension) return HookResult<void>(HookAction::Continue());
+    p_Hook->CallOriginal(th, s_Use);
+    return HookResult<void>(HookAction::Return());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnEventSent, ZAchievementManagerSimple* th, uint32_t p_Index, const ZDynamicObject& p_Event) {
+    Lock s_Lock(m_Mutex);
+    if (!m_Session || !m_Session->Active()) return HookResult<void>(HookAction::Continue());
+
+    ZString s_Data;
+    Functions::ZDynamicObject_ToString->Call(const_cast<ZDynamicObject*>(&p_Event), s_Data);
+    const std::string s_Json = Text(s_Data);
+    const std::string s_Name = cofl::JsonString(s_Json, "Name");
+    const bool s_Down = s_Name == "Kill" || s_Name == "Pacify";
+    const bool s_Synced = m_Session->Synced();
+
+    static const std::unordered_set<std::string> c_Victim = {
+        "Kill", "NoticedKill", "MurderedBodySeen", "DeadBodySeen", "BodyFound", "AccidentBodyFound", "Witnesses", "Pacify", "Noticed_Pacified"
+    };
+
+    // About someone who only went down here because the partner took them down in their game.
+    if (c_Victim.contains(s_Name) && m_World.IsPartnerKillEvent(s_Json)) {
+        if (s_Down) m_World.AddPartnerKillKey(cofl::JsonString(s_Json, "RepositoryId"), s_Json);
+        if (m_IgnorePartnerKills) return HookResult<void>(HookAction::Return());
+        return HookResult<void>(HookAction::Continue());
+    }
+
+    if (s_Down) m_World.NotePacified(s_Json, s_Name == "Pacify");
+
+    // Our game's AI started something with an NPC (looking into a noise, spotting us, feeling
+    // sick): our game runs that NPC until it is over, and the partner sees it.
+    if (s_Synced && !c_Victim.contains(s_Name)) {
+        const std::string s_Why = "is in our game's " + s_Name;
+        for (const uint64_t s_Id : m_World.NpcsNamedIn(s_Json)) m_Session->ClaimNpc(s_Id, Now(), 40.0, s_Why.c_str());
+    }
+
+    // Told to the partner, unless it only mirrors what they did.
+    if (!(s_Down && m_World.IsPartnerKillEvent(s_Json, true))) {
+        m_Tally.Add(s_Name, s_Json);
+        coop::GameEvents::Takedown s_Takedown;
+        if (s_Synced && coop::GameEvents::ReadTakedown(s_Name, s_Json, s_Takedown))
+            m_Session->SendMissionEvent("Coop_Kill", coop::GameEvents::EncodeTakedown(s_Takedown));
+    }
+    return HookResult<void>(HookAction::Continue());
+}
+
+// These two may run on other threads: only noted here, acted on in the next frame.
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetGameState, ZLevelManager* th, ZLevelManager::EGameState p_State) {
+    m_LevelState = static_cast<int>(p_State);
+    return HookResult<void>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnTryOpenMenu, ZGameUIManagerEntity* th, EGameUIMenu p_Menu, bool p_Force) {
+    m_LastMenu = static_cast<int>(p_Menu);
+    return HookResult<bool>(HookAction::Continue());
 }
 
 // --- Every frame, on the game thread ----------------------------------------
 
-void CoopFreelancer::ReadGame(std::vector<cofl::ActorInfo>& p_Actors, bool p_WithActors) {
-    auto& s_Local = m_Session->local;
-    const double s_Now = Now();
-    s_Local.sceneHash = 0;
-    s_Local.hasSeed = m_HasSeed;
-    s_Local.seed = m_Seed;
-    s_Local.timeMs = static_cast<uint32_t>(static_cast<uint64_t>(s_Now * 1000.0));
+// Tells the partner how our loading is going, so they wait instead of dropping us.
+void CoopFreelancer::UpdateLoading(double p_Now, double p_FrameGap) {
+    if (p_FrameGap > 0.5) m_SmoothSince = p_Now;
+    const int s_State = m_LevelState;
 
-    const auto s_Context = Globals::Hitman5Module->m_pEntitySceneContext;
-    if (!s_Context || !s_Context->m_pScene || !*Globals::ApplicationEngineWin32 || !(*Globals::ApplicationEngineWin32)->m_bSceneLoaded) {
-        m_LevelSince = -1;
-        return;
+    if (s_State != m_LevelStateTold) {
+        m_LevelStateTold = s_State;
+        using State = ZLevelManager::EGameState;
+        int s_Stage = -1;
+        switch (static_cast<State>(s_State)) {
+            case State::EGS_PreloadAssets:
+            case State::EGS_WaitingForLoadVideo:
+            case State::EGS_Precaching:
+            case State::EGS_WaitingForPrecache: s_Stage = coop::LoadStage_Loading; break;
+            case State::EGS_Preparing:
+            case State::EGS_LoadSaveGame: s_Stage = coop::LoadStage_Preparing; break;
+            case State::EGS_Activating:
+            case State::EGS_ActivatedStart:
+            case State::EGS_Activated: s_Stage = coop::LoadStage_Activating; break;
+            case State::EGS_Playing: s_Stage = coop::LoadStage_None; break;
+            case State::EGS_Deactivating: s_Stage = coop::LoadStage_Clearing; break;
+            default: break;
+        }
+        if (s_Stage == coop::LoadStage_None && m_BusyTold) {
+            m_BusyTold = false;
+            m_Session->NotifyBusy(p_Now, 0);
+        }
+        else if (s_Stage > 0) {
+            m_Session->NotifyBusy(p_Now, 120, static_cast<uint8_t>(s_Stage), m_World.CurrentScene().scene);
+            m_BusyTold = true;
+            m_BusyToldAt = p_Now;
+        }
     }
 
-    const std::string s_Scene(s_Context->m_SceneInitParameters.m_SceneResource.ToStringView());
-    if (s_Scene.empty() || s_Scene.find("/Frontend/") != std::string::npos) return;
-    m_InSafehouse = s_Scene.find("/snug/") != std::string::npos || s_Scene.find("/Snug/") != std::string::npos;
-
-    auto s_Player = SDK()->GetLocalPlayer();
-    if (!s_Player) return;
-    const auto s_Spatial = s_Player.m_entityRef.QueryInterface<ZSpatialEntity>();
-    if (!s_Spatial) return;
-
-    const auto s_Transform = s_Spatial->GetObjectToWorldMatrix();
-    s_Local.xf.pos = { s_Transform.Trans.x, s_Transform.Trans.y, s_Transform.Trans.z };
-    s_Local.xf.rot = PartnerBody::Rotation(s_Transform);
-    s_Local.sceneHash = cofl::Hash32(s_Scene);
-    if (m_LevelSince < 0) m_LevelSince = s_Now;
-    if (!m_Body.LocalOutfit(s_Local.outfit)) s_Local.outfit = {};
-
-    if (!p_WithActors) return;
-
-    // An id shared by several NPCs (one template used twice) says nothing, so it is left out.
-    std::unordered_map<uint64_t, int> s_Ids;
-    const auto IdOf = [](const TEntityRef<ZActor>& p_Ref) -> uint64_t {
-        return p_Ref.m_entityRef && p_Ref.m_entityRef->GetType() ? p_Ref.m_entityRef->GetType()->m_nEntityID : 0;
-    };
-    for (const auto& s_Entry : Globals::ActorManager->m_activatedActors)
-        if (s_Entry.m_pInterfaceRef && !m_Body.IsBody(s_Entry.m_pInterfaceRef)) ++s_Ids[IdOf(s_Entry)];
-
-    m_ActorsById.clear();
-    for (const auto& s_Entry : Globals::ActorManager->m_activatedActors) {
-        ZActor* s_Actor = s_Entry.m_pInterfaceRef;
-        // Disabled ones are waiting to enter the level: not dead, just not here yet.
-        if (!s_Actor || m_Body.IsBody(s_Actor) || !s_Actor->m_bEnabled) continue;
-
-        cofl::ActorInfo s_Info;
-        s_Info.key = reinterpret_cast<uint64_t>(s_Actor);
-        s_Info.entityId = IdOf(s_Entry);
-        if (s_Ids[s_Info.entityId] > 1) s_Info.entityId = 0;
-        s_Info.name = std::string(s_Actor->m_sActorName.c_str(), s_Actor->m_sActorName.size()).substr(0, cofl::kMaxActorName);
-        s_Info.pacified = s_Actor->IsPacified();
-        s_Info.down = s_Info.pacified || s_Actor->IsDead();
-        s_Info.target = s_Actor->m_bContractTarget;
-        if (s_Info.entityId) m_ActorsById[s_Info.entityId] = s_Actor;
-        p_Actors.push_back(std::move(s_Info));
+    // Or over once frames have come smoothly for 2 seconds in a loaded level.
+    if (m_BusyTold && p_Now - m_BusyToldAt > 2.0 && p_Now - m_SmoothSince > 2.0 && *Globals::ApplicationEngineWin32 &&
+        (*Globals::ApplicationEngineWin32)->m_bSceneLoaded) {
+        m_BusyTold = false;
+        m_Session->NotifyBusy(p_Now, 0);
     }
 }
 
-// Does to our copy of an NPC what the partner did to theirs.
-bool CoopFreelancer::Mirror(const cofl::Event& p_Event, std::string& p_Who) {
-    std::vector<cofl::ActorInfo> s_Actors;
-    ReadGame(s_Actors, true);
-    const auto s_Match = cofl::MatchActor(s_Actors, p_Event);
-    if (!s_Match) return false;
+void CoopFreelancer::TickSession(double p_Now, float p_Dt) {
+    coop::MsgPlayerState s_State = m_Tally.State();
+    if (m_World.IsInScene() && GamePause::MenuOpen()) s_State.menu = static_cast<uint8_t>(std::clamp(m_LastMenu.load(), 0, 200) + 1);
+    s_State.heldItem = m_World.LocalHeldItem();
+    m_Session->SetLocalPlayerState(s_State);
 
-    auto* s_Actor = reinterpret_cast<ZActor*>(s_Match->key);
-    const ZString s_Shown = s_Actor->GetActorName();
-    if (s_Shown.size()) p_Who = std::string(s_Shown.c_str(), s_Shown.size());
+    // People in earshot of something our 47 threw or fired are run by our game while they look into it.
+    for (const uint64_t s_Id : m_World.TakeNoiseClaims()) m_Session->ClaimNpc(s_Id, p_Now, 30.0, "heard something our 47 threw or fired");
 
-    m_Watch.MarkHandled(*s_Match);
-    if (p_Event.type == cofl::EventType::KnockedOut) return m_Body.KnockOut(s_Actor);
+    m_Session->Tick(p_Now, p_Dt);
+    m_Status = m_Session->Status();
+    m_World.SetPartnerName(m_Status.peerName.empty() ? "Partner" : m_Status.peerName);
 
-    TEntityRef<IItem> s_Item;
-    TEntityRef<ZSetpieceEntity> s_Setpiece;
-    Functions::ZActor_KillActor->Call(
-        s_Actor, s_Item, s_Setpiece, EDamageEvent::eDE_UNDEFINED, EDeathBehavior::eDB_IMPACT_ANIM
-    );
-    return true;
-}
-
-void CoopFreelancer::HandleEvent(const cofl::Event& p_Event) {
-    const std::string s_Partner = m_Session->remote.name;
-    if (p_Event.type == cofl::EventType::Ping) {
-        Say(s_Partner + " needs you!");
-        return;
-    }
-
-    std::string s_Who = p_Event.name.empty() || p_Event.name == "John Doe" || p_Event.name == "Jane Doe" ? "someone" : p_Event.name;
-    const bool s_SameLevel = p_Event.sceneHash != 0 && p_Event.sceneHash == m_Session->local.sceneHash;
-    const bool s_Done = m_ShareKills && s_SameLevel && Mirror(p_Event, s_Who);
-
-    Say(s_Partner + (p_Event.type == cofl::EventType::KnockedOut ? " knocked out " : p_Event.target ? " eliminated target " : " killed ") + s_Who + ".");
-    if (m_ShareKills && s_SameLevel && !s_Done && p_Event.target)
-        Say("That target couldn't be matched in your game, so nothing changed there.");
+    // Things the world itself tells the partner (clothes taken, items dropped), kept until both are in the level.
+    if (m_Status.synced)
+        for (auto& [s_Name, s_Text] : m_World.TakeOutgoingEvents()) m_Session->SendMissionEvent(s_Name, s_Text);
 }
 
 void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     Lock s_Lock(m_Mutex);
     const double s_Now = Now();
-    if (!m_Session || !m_Socket || !m_PrivateServer) {
-        if (m_Session) Stop();
-        if (m_LevelSince >= 0) m_Body.Frame(s_Now, true, false, false); // hides the partner
+    const double s_Gap = m_LastFrame > 0 ? s_Now - m_LastFrame : 0;
+    m_LastFrame = s_Now;
+
+    m_World.SetClock(s_Now);
+    const bool s_JustEntered = m_World.UpdateSceneState();
+    if (s_JustEntered) m_Tally.Reset();
+
+    if (!m_PrivateServer) { // locked: nothing below runs on the official servers
+        if (m_Session) Stop("The game left the private server");
         return;
     }
 
-    std::vector<cofl::ActorInfo> s_Actors;
-    const bool s_Scan = m_LastScan < 0 || s_Now - m_LastScan >= 0.2;
-    if (s_Scan) m_LastScan = s_Now;
-    ReadGame(s_Actors, s_Scan);
+    m_World.SetPauseTogether(m_PauseTogether);
 
-    m_Socket->Poll([&](cofl::Endpoint p_From, const uint8_t* p_Data, size_t p_Size) {
-        m_Session->Receive(s_Now, p_From, p_Data, p_Size);
-    });
+    if (m_Session) {
+        if (s_JustEntered) m_Session->OnLocalSceneLoaded();
+        UpdateLoading(s_Now, s_Gap);
 
-    const auto& s_Me = m_Session->local;
-    const auto& s_Them = m_Session->remote;
-    const bool s_Together = m_Session->Connected() && s_Me.sceneHash != 0 && s_Me.sceneHash == s_Them.sceneHash && !m_InSafehouse;
-
-    if (s_Scan) {
-        for (const auto& s_Down : m_Watch.Update(s_Now, s_Actors)) {
-            cofl::Event s_Event;
-            s_Event.type = s_Down.knockedOut ? cofl::EventType::KnockedOut : cofl::EventType::Killed;
-            s_Event.entityId = s_Down.actor.entityId;
-            s_Event.target = s_Down.actor.target;
-            s_Event.name = s_Down.actor.name;
-            m_Session->PushEvent(std::move(s_Event));
+        // Whatever goes wrong in the session, the game goes on without it.
+        try { TickSession(s_Now, static_cast<float>(std::min(s_Gap, 0.25))); }
+        catch (const std::exception& s_Error) {
+            CoopLog::Error("session", s_Error.what());
+            Stop("Co-op stopped after an error");
+            m_Message = "Co-op hit an error and stopped. Host or join again.";
+            Say(m_Message);
         }
-        if (s_Together && m_ShareAlerts) m_Session->SendAlerts(m_Body.CollectAlerts(m_ActorsById));
     }
 
-    if (s_Together) {
-        coop::Pose s_Pose;
-        if (s_Now - m_LastPoseSend >= cofl::kSendInterval && m_Body.LocalPose(s_Pose)) {
-            m_LastPoseSend = s_Now;
-            m_Session->SendPose(s_Me.timeMs, s_Pose);
+    if (m_Session) {
+        const bool s_Connected = m_Status.state == coop::SessionState::Connected;
+        if (s_Connected != m_WasConnected) {
+            m_WasConnected = s_Connected;
+            if (s_Connected) SendSeed(); // a partner who came back gets the campaign again
         }
-        std::vector<int16_t> s_Parents;
-        if (s_Now - m_LastSkeletonSend >= 1.0 && m_Body.LocalSkeleton(s_Parents)) {
-            m_LastSkeletonSend = s_Now;
-            m_Session->SendSkeleton(s_Parents);
+
+        if (s_Connected) m_Message = "Linked with " + m_Status.peerName + ".";
+        else if (m_WrongCode && *m_WrongCode > 0) m_Message = "Found the other player, but the join codes or mod versions don't match.";
+        else if (!m_Status.message.empty()) m_Message = m_Status.message;
+
+        // The joining player tries again by itself when the link drops or the host isn't up yet.
+        if (!m_Host && m_Status.state == coop::SessionState::Failed) {
+            if (m_RetryAt < 0) m_RetryAt = s_Now + 5.0;
+            else if (s_Now >= m_RetryAt) {
+                const bool s_HadSeed = m_HasSeed;
+                const int s_Seed = m_Seed;
+                Start(false);
+                m_HasSeed = s_HadSeed;
+                m_Seed = s_Seed;
+            }
         }
-        m_Body.SetName(s_Them.name);
-        m_Body.SetOutfit(s_Them.outfit);
-        m_Body.PushTransform(s_Now, s_Them.timeMs, s_Them.xf);
+        else m_RetryAt = -1;
     }
 
-    m_Session->Update(s_Now);
-    m_Body.Frame(s_Now, m_LevelSince >= 0 && s_Now - m_LevelSince > 3.0, s_Together && m_ShowPartner, m_CopyMoves);
+    m_World.UpdateMarks();
+    m_World.UpdatePartnerGlow(true);
+    m_World.UpdatePeerAlerts();
+    m_World.UpdatePauseCap();
 
-    if (m_Session->Connected() != m_WasConnected) {
-        m_WasConnected = m_Session->Connected();
-        Say(m_WasConnected ? "Linked with " + m_Session->remote.name + "." : "Lost your partner. Trying to reconnect...");
+    const std::string s_Held = m_Status.synced && m_Status.peerStateKnown ? m_Status.peerState.heldItem : std::string();
+    if (s_Held != m_PartnerHeld) {
+        m_PartnerHeld = s_Held;
+        m_World.SetPartnerHeldItem(s_Held);
     }
-    while (m_Session) {
-        const auto s_Event = m_Session->PopEvent();
-        if (!s_Event) break;
-        HandleEvent(*s_Event);
-    }
-    if (!m_Session) return;
-
-    if (m_WasConnected) m_Status = "Linked with " + m_Session->remote.name + ".";
-    else if (!m_Session->Problem().empty()) m_Status = m_Session->Problem();
+    m_World.UpdatePoses();
 }
 
 // --- Drawing, on the render thread -------------------------------------------
@@ -382,27 +562,31 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
         snprintf(m_Name, sizeof(m_Name), "%s", GetSetting("coop", "name", "Player").c_str());
         snprintf(m_Address, sizeof(m_Address), "%s", GetSetting("coop", "address", "").c_str());
         m_Port = static_cast<int>(GetSettingInt("coop", "port", 47047));
-        m_ShareKills = GetSettingBool("coop", "share_kills", true);
-        m_ShowPartner = GetSettingBool("coop", "show_partner", true);
-        m_CopyMoves = GetSettingBool("coop", "copy_moves", true);
-        m_ShareAlerts = GetSettingBool("coop", "share_alerts", false);
+        m_PauseTogether = GetSettingBool("coop", "pause_together", true);
+        m_IgnorePartnerKills = GetSettingBool("coop", "ignore_partner_kills", false);
+        m_MyAddress = coop::LocalLanAddress();
+        m_MyTailscale = coop::LocalTailscaleAddress();
     }
 
-    while (!m_Toasts.empty() && m_Toasts.front().until < Now()) m_Toasts.pop_front();
-    if (!m_Toasts.empty()) {
+    std::vector<SdkWorld::Toast> s_Show;
+    for (const auto& s_Toast : m_World.CopyToasts()) if (Now() - s_Toast.time < 6.0) s_Show.push_back(s_Toast);
+    const bool s_Held = m_Session && m_PauseTogether && m_Status.synced && m_Status.peerPaused;
+    if (!s_Show.empty() || s_Held) {
         ImGui::SetNextWindowPos(ImVec2(24.f, 24.f));
         ImGui::SetNextWindowBgAlpha(0.6f);
         ImGui::Begin("##CoopToasts", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
-        for (const auto& s_Toast : m_Toasts) ImGui::TextUnformatted(s_Toast.text.c_str());
+        if (s_Held) ImGui::Text("PAUSED by %s", m_Status.peerName.c_str());
+        for (const auto& s_Toast : s_Show) ImGui::TextUnformatted(s_Toast.text.c_str());
         ImGui::End();
     }
 
     if (!p_HasFocus || !m_ShowWindow) return;
 
-    ImGui::SetNextWindowSize(ImVec2(420.f, 0.f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(460.f, 0.f), ImGuiCond_FirstUseEver);
     if (ImGui::Begin(ICON_MD_GROUP " Co-op Freelancer", &m_ShowWindow)) {
-        if (!m_PrivateServer) {
+        if (!m_Missing.empty()) ImGui::TextWrapped("Co-op is off: this game version isn't supported yet (%s).", m_Missing.c_str());
+        else if (!m_PrivateServer) {
             ImGui::TextWrapped("LOCKED to protect your progress.");
             ImGui::TextWrapped("%s", m_ServerSeen.empty()
                 ? "The game hasn't contacted a server yet. Start Peacock and go online."
@@ -410,59 +594,69 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
         }
         else {
             ImGui::TextUnformatted("Private server: OK");
-            ImGui::TextWrapped("%s", m_Status.c_str());
+            ImGui::TextWrapped("%s", m_Message.c_str());
             ImGui::Separator();
 
             if (!m_Session) {
                 ImGui::InputText("Your name", m_Name, sizeof(m_Name));
                 ImGui::InputText("Join code (same for both)", m_Code, sizeof(m_Code));
                 ImGui::InputInt("Port", &m_Port, 0);
-                if (ImGui::Button("Host")) Start(true);
+                bool s_Start = false, s_Host = false;
+                if (ImGui::Button("Host")) s_Start = s_Host = true;
+                if (!m_MyAddress.empty()) ImGui::Text("Your address at home: %s", m_MyAddress.c_str());
+                if (!m_MyTailscale.empty()) ImGui::Text("Your Tailscale address: %s", m_MyTailscale.c_str());
                 ImGui::Separator();
                 ImGui::InputText("Host's IP address", m_Address, sizeof(m_Address));
-                if (ImGui::Button("Join")) Start(false);
+                if (ImGui::Button("Join")) s_Start = true;
+                if (s_Start) {
+                    SetSetting("coop", "name", std::string(m_Name));
+                    SetSetting("coop", "address", std::string(m_Address));
+                    SetSettingInt("coop", "port", m_Port);
+                    Start(s_Host);
+                }
             }
             else {
+                if (m_Host && !m_MyAddress.empty()) ImGui::Text("Your partner joins with: %s", m_MyAddress.c_str());
                 if (m_HasSeed) ImGui::Text("Campaign seed: %d", m_Seed);
-                else if (m_Session->IsHost()) ImGui::TextWrapped("Start a new Freelancer campaign to share it.");
-                else ImGui::TextWrapped(m_Session->remote.hasSeed
-                    ? "Campaign received. Start a new Freelancer campaign now."
-                    : "Wait for the host to start a new campaign.");
-                bool s_Changed = ImGui::Checkbox("Partner's kills and knock-outs happen here too", &m_ShareKills);
-                s_Changed |= ImGui::Checkbox("Show partner's character", &m_ShowPartner);
-                s_Changed |= ImGui::Checkbox("Copy partner's exact movements", &m_CopyMoves);
-                s_Changed |= ImGui::Checkbox("Share guard alerts (experimental)", &m_ShareAlerts);
-                if (s_Changed) SaveOptions();
-                if (ImGui::Button("Call partner")) m_Session->PushEvent({ .type = cofl::EventType::Ping });
+                else ImGui::TextWrapped("%s", m_Host ? "Start a new Freelancer campaign to share it, or carry on with the one you both have."
+                                                      : "For a new campaign, wait for the host to start theirs first.");
+                if (m_Status.synced) ImGui::Text("Same level: yes. People shared: %d", static_cast<int>(m_Status.npcsTracked));
+                else ImGui::TextWrapped("Same level: not yet. The host should go in first.");
+                ImGui::Separator();
+                bool s_Pause = m_PauseTogether, s_Ignore = m_IgnorePartnerKills;
+                bool s_Changed = ImGui::Checkbox("Pause together", &s_Pause);
+                s_Changed |= ImGui::Checkbox("Don't count partner's kills against me (experimental)", &s_Ignore);
+                if (s_Changed) {
+                    m_PauseTogether = s_Pause;
+                    m_IgnorePartnerKills = s_Ignore;
+                    SetSettingBool("coop", "pause_together", s_Pause);
+                    SetSettingBool("coop", "ignore_partner_kills", s_Ignore);
+                }
+                if (ImGui::Button("Call partner")) m_Session->SendMissionEvent("Cofl_Call", "");
                 ImGui::SameLine();
-                if (ImGui::Button("Unlink")) Stop();
+                if (ImGui::Button("Unlink")) Stop("Left the session");
             }
         }
         ImGui::Separator();
-        ImGui::TextDisabled("v0.2 - based in part on HITMAN Co-op by Jordan Rodrigues");
-        ImGui::TextDisabled("github.com/JordanRodrigues021/hitman-coop (not the official mod)");
+        ImGui::TextDisabled("v%s - based on HITMAN Co-op by Jordan Rodrigues", cofl::kVersion);
+        ImGui::TextDisabled("github.com/JordanRodrigues021/hitman-coop");
+        ImGui::TextDisabled("Not the official HITMAN Co-op, and not made or endorsed by him.");
     }
     ImGui::End();
 }
 
 void CoopFreelancer::OnDraw3D(IRenderer* p_Renderer) {
     Lock s_Lock(m_Mutex);
-    if (!m_Session || !m_Session->Connected()) return;
+    coop::Vec3 s_At;
+    coop::Transform s_Me;
+    if (!m_Session || !m_Status.synced || !m_World.GetPartnerPosition(s_At) || !m_World.GetLocalAvatar(s_Me)) return;
 
-    const auto& s_Me = m_Session->local;
-    const auto& s_Them = m_Session->remote;
-    if (s_Me.sceneHash == 0 || s_Me.sceneHash != s_Them.sceneHash) return;
-
-    const SVector3 s_Feet(s_Them.xf.pos.x, s_Them.xf.pos.y, s_Them.xf.pos.z);
-    const SVector3 s_Head(s_Them.xf.pos.x, s_Them.xf.pos.y, s_Them.xf.pos.z + 1.9f);
-    const SVector4 s_Color(0.2f, 0.9f, 1.f, 1.f);
-    if (!m_Body.Shown()) p_Renderer->DrawLine3D(s_Feet, s_Head, s_Color, s_Color);
-
+    const SVector3 s_Head(s_At.x, s_At.y, s_At.z + 2.f);
     SVector2 s_Screen;
     if (p_Renderer->IsPointInsideViewFrustum(s_Head) && p_Renderer->WorldToScreen(s_Head, s_Screen)) {
         char s_Text[64];
-        snprintf(s_Text, sizeof(s_Text), "%s  %.0f m", s_Them.name.c_str(), coop::Distance(s_Me.xf.pos, s_Them.xf.pos));
-        p_Renderer->DrawText2D(std::string(s_Text), s_Screen, s_Color, 0.f, 0.5f, TextAlignment::Center, TextAlignment::Bottom);
+        snprintf(s_Text, sizeof(s_Text), "%.32s  %.0f m", m_Status.peerName.c_str(), coop::Distance(s_Me.pos, s_At));
+        p_Renderer->DrawText2D(std::string(s_Text), s_Screen, SVector4(0.2f, 0.9f, 1.f, 1.f), 0.f, 0.5f, TextAlignment::Center, TextAlignment::Bottom);
     }
 }
 

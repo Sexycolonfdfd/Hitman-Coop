@@ -1,22 +1,31 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// CoopFreelancer. Its sync engine is HITMAN Co-op by Jordan Rodrigues
+// (https://github.com/JordanRodrigues021/hitman-coop), GPL-3.0 with additional terms, see
+// vendor/hitman-coop/LICENSE. This is not the official HITMAN Co-op and is not made, supported
+// or endorsed by Jordan Rodrigues. The way the engine is connected to the game here follows its
+// HitmanCoop.cpp, Copyright (C) 2026 Jordan Rodrigues; changed for CoopFreelancer, December 2026.
 #pragma once
 
-#include <chrono>
-#include <deque>
+#include <atomic>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <string>
-#include <unordered_map>
 
 #include <IPluginInterface.h>
 
+#include "CodeSocket.h"
 #include "CoopCore.h"
-#include "UdpSocket.h"
 #ifdef COFL_FAKE_GAME
-#include <FakePartnerBody.h>
+#include <FakeEngine.h>
 #else
-#include "PartnerBody.h"
+#include "SdkWorld.h"
+#include "coop/GameEvents.h"
+#include "coop/Session.h"
+
+class ZAchievementManagerSimple;
+class ZDynamicObject;
+class IBaseCharacter;
+class ZKnowledge;
+struct SHitInfo;
 #endif
 
 class CoopFreelancer : public IPluginInterface {
@@ -29,61 +38,73 @@ public:
     void OnDraw3D(IRenderer* p_Renderer) override;
 
 private:
+    // Ours: the safety lock and the shared campaign
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, ZString*, OnGetConfigHost, ZOnlineVersionConfig* th, ZString* out);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, ZEvergreenCampaignManager*, OnGenerateCampaign, ZEvergreenCampaignManager* th);
+    // What the engine needs to hear from the game
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnLoadScene, ZEntitySceneContext* th, SSceneInitParameters& p_Parameters);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th, bool p_FullyUnload);
-    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnEventSent, ZAchievementManagerSimple* th, uint32_t p_Index, const ZDynamicObject& p_Event);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnSignalOutputPin, ZEntityRef p_Entity, uint32_t p_PinId, const ZObjectRef& p_Data);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnActorHit, IBaseCharacter* th, const SHitInfo& p_Hit);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bool p_MayStartSound);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnActorSetOutfit, ZActor* th, TEntityRef<ZGlobalOutfitKit> p_Outfit, int32_t p_Charset,
+        int32_t p_Variation, bool p_Nude);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetGameTension, ZKnowledge* th, EGameTension p_Tension);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnEventSent, ZAchievementManagerSimple* th, uint32_t p_Index, const ZDynamicObject& p_Event);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetGameState, ZLevelManager* th, ZLevelManager::EGameState p_State);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnTryOpenMenu, ZGameUIManagerEntity* th, EGameUIMenu p_Menu, bool p_Force);
 
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);
     void Start(bool p_Host);
-    void Stop();
-    void ReadGame(std::vector<cofl::ActorInfo>& p_Actors, bool p_WithActors);
-    void HandleEvent(const cofl::Event& p_Event);
-    bool Mirror(const cofl::Event& p_Event, std::string& p_Who);
-    void SaveOptions();
-    void Say(const std::string& p_Text);
-    double Now() const;
+    void Stop(const std::string& p_Why);
+    void TickSession(double p_Now, float p_Dt);
+    void UpdateLoading(double p_Now, double p_FrameGap);
+    bool OnPartnerMessage(const std::string& p_Name, const std::string& p_Text);
+    void SendSeed();
+    void Say(const std::string& p_Text) { m_World.Notify(p_Text); }
+    static double Now();
 
-    // The game thread and the render thread both use everything below.
+    // The game thread, the render thread and some of the hooks use everything below.
     // Recursive because game calls made here can run our own hooks.
     std::recursive_mutex m_Mutex;
 
     bool m_Registered = false;
     bool m_PrivateServer = false; // safety lock, starts locked
     std::string m_ServerSeen;
+    std::string m_Missing;        // engine parts this game version lacks: co-op stays off
 
-    std::unique_ptr<cofl::UdpSocket> m_Socket;
-    std::unique_ptr<cofl::Session> m_Session;
-    cofl::DownWatch m_Watch;
-    PartnerBody m_Body;
-    std::unordered_map<uint64_t, ZActor*> m_ActorsById;
+    SdkWorld m_World;
+    std::unique_ptr<coop::Session> m_Session;
+    std::shared_ptr<const uint32_t> m_WrongCode; // datagrams that came with another join code
+    coop::SessionStatus m_Status;
+    coop::GameEvents::Tally m_Tally;
+
+    bool m_Host = false;
     bool m_WasConnected = false;
-    double m_LevelSince = -1;    // when our level was first seen running
-    bool m_InSafehouse = false;
-    double m_LastPoseSend = -1, m_LastSkeletonSend = -1;
+    double m_RetryAt = -1;
+    std::string m_Message = "Not linked.";
+    std::string m_MyAddress, m_MyTailscale;
 
-    bool m_ShareKills = true;    // options, in the order they are shown
-    bool m_ShowPartner = true;
-    bool m_CopyMoves = true;
-    bool m_ShareAlerts = false;
-    double m_LastScan = -1;
-
-    bool m_HasSeed = false;
+    bool m_HasSeed = false;      // host: ours; joining: the partner's
     int m_Seed = 0;
 
-    struct Toast { std::string text; double until; };
-    std::deque<Toast> m_Toasts;
-    std::string m_Status = "Not linked.";
+    double m_LastFrame = 0;
+    bool m_BusyTold = false;
+    double m_BusyToldAt = 0, m_SmoothSince = 0;
+    std::atomic<int> m_LevelState { -1 };
+    int m_LevelStateTold = -1;
+    std::atomic<int> m_LastMenu { -1 };
+    std::string m_PartnerHeld;
+
+    std::atomic<bool> m_PauseTogether { true };
+    std::atomic<bool> m_IgnorePartnerKills { false };
 
     bool m_ShowWindow = false;
     bool m_SettingsLoaded = false;
-    char m_Name[cofl::kMaxPlayerName + 1] = "Player";
+    char m_Name[25] = "Player";
     char m_Code[33] = "";
     char m_Address[46] = "";
     int m_Port = 47047;
-
-    std::chrono::steady_clock::time_point m_Start = std::chrono::steady_clock::now();
 };
 
 DECLARE_ZHM_PLUGIN(CoopFreelancer)

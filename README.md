@@ -1,25 +1,33 @@
-# CoopFreelancer v0.2
+# CoopFreelancer v0.3
 
-Your own two-player link for HITMAN World of Assassination Freelancer (Steam, Windows).
+A two-player mod for HITMAN World of Assassination Freelancer (Steam, Windows).
 
-**Status: early test build.** v0.1 (linking and sharing a campaign) worked in the real game. The new parts in v0.2 pass automated tests against a fake version of the game, but have not been run in the real one yet.
+**Based on [HITMAN Co-op by Jordan Rodrigues](https://github.com/JordanRodrigues021/hitman-coop), which is its sync engine.** CoopFreelancer is a different mod: it is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.
 
-## What it does
+**Status: early test build.** Linking, the shared campaign and seeing each other (v0.1 and v0.2) worked in the real game. v0.3 has not been run in the real game yet.
+
+## What's ours
 
 - **Safety lock.** Won't link unless the game is connected to a server on your own PC (Peacock), and unlinks if it goes back to the official servers.
 - **Same campaign.** The host's Freelancer campaign seed is sent to the other player.
-- **Your partner's character.** They appear in your level, in their disguise, copying their movements. They can't be seen, fought or dragged by the NPCs in your game.
-- **Shared kills and knock-outs.** What one player does to an NPC happens in the other game too. If the mod can't tell which NPC it was, it does nothing.
-- **Shared guard alerts (experimental, off by default).** Guards who are alert in one game become watchful in the other.
+- **Safehouse kept apart.** Nothing is shared there: each player keeps their own.
+- **Join code** checked on every packet, and a direct link between two PCs: no co-op server, Steam link or auto-updater.
 
-Each of these has its own switch in the CO-OP window.
+## What the engine shares
 
-## What it doesn't do yet
+- People: where they are, how they move, distractions, alerts, knock-outs, deaths
+- Bodies, items, doors and the level's interactions
+- Your partner's character, disguise and held item
+- Pausing (can be switched off)
 
-- You each still have your own copy of the level. NPCs walk their own way in each game, so your partner may take down someone who isn't standing there for you.
-- Items, doors, money, dragged bodies and the safehouse aren't shared.
-- If your partner wears one of 47's own suits, they show in a local outfit instead: an NPC in 47's suit can crash the game.
-- A shared civilian kill may also count as your own non-target kill.
+## Limits
+
+- Go into a level **after** the host does, so your game loads their version of it.
+- Restarting a level is not shared.
+- With "Pause together" off, people your partner's game is running stand still while they are paused.
+- If your partner wears one of 47's own suits, they show in a local outfit instead.
+- A civilian your partner kills may count against you too. "Don't count partner's kills against me" is an experimental fix.
+- Money, mastery and gear are each player's own.
 
 ## Protecting your progress
 
@@ -59,20 +67,14 @@ If it stays locked while Peacock is running, go offline and online again in the 
 
 The join code keeps out accidental connections. It is not encryption, so don't use a real password.
 
-## Testing v0.2, in this order
+## If something goes wrong
 
-1. Link up and go into the same level. Your partner's character should appear a few seconds after you're both in.
-2. Do they move properly? If they look twisted, turn off **Copy partner's exact movements**: they'll walk using the game's own animations instead.
-3. Knock someone out. They should drop in the other game too.
-4. Take out a target.
-5. Only then, try **Share guard alerts**.
-
-If the game crashes, turn off **Show partner's character** first and try again. Then turn off the others one at a time to find which one did it.
+Send `CoopFreelancer.log` from `HITMAN 3\Retail\mods` on **both** PCs, copied before you start the game again (the last session's is kept as `CoopFreelancer-previous.log`).
 
 ## Licence and credits
 
 GPL-3.0. See LICENSE.
 
-**Based in part on [HITMAN Co-op by Jordan Rodrigues](https://github.com/JordanRodrigues021/hitman-coop)** (GPL-3.0 with additional terms, in `vendor/hitman-coop/LICENSE`): the partner's character, movement copying, crash protection, knock-outs and guard alerts. CoopFreelancer is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.
+**Based on [HITMAN Co-op by Jordan Rodrigues](https://github.com/JordanRodrigues021/hitman-coop)**, GPL-3.0 with additional terms that also apply to this mod: see `vendor/hitman-coop/LICENSE`. Keep that file, the notices in the source files and the credit in the mod's window in any copy you share.
 
-Built on [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK) by Orfeas Zafeiris and contributors. The campaign seed and kill calls follow its FreelancerSeeder and FreeCam mods. Not made or endorsed by IO Interactive.
+Built on [ZHMModSDK](https://github.com/OrfeasZ/ZHMModSDK) by Orfeas Zafeiris and contributors. The campaign seed follows its FreelancerSeeder mod. Not made or endorsed by IO Interactive.

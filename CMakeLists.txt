@@ -1,20 +1,30 @@
 cmake_minimum_required(VERSION 3.15)
 
+set(ENGINE vendor/hitman-coop) # HITMAN Co-op by Jordan Rodrigues, unchanged (see its README.md)
+
 add_library(CoopFreelancer SHARED
         src/CoopFreelancer.cpp
         src/CoopFreelancer.h
         src/CoopCore.h
-        src/PartnerBody.cpp
-        src/PartnerBody.h
-        src/UdpSocket.cpp
-        src/UdpSocket.h
-        # From HITMAN Co-op by Jordan Rodrigues, unchanged (see vendor/hitman-coop/README.md)
-        vendor/hitman-coop/CrashGuards.cpp
-        vendor/hitman-coop/PartnerPuppet.cpp
-        vendor/hitman-coop/PoseHook.cpp
-        vendor/hitman-coop/RigScan.cpp
+        src/CodeSocket.cpp
+        src/CodeSocket.h
+        ${ENGINE}/SdkWorld.cpp
+        ${ENGINE}/CrashGuards.cpp
+        ${ENGINE}/PartnerPuppet.cpp
+        ${ENGINE}/PoseHook.cpp
+        ${ENGINE}/RigScan.cpp
+        ${ENGINE}/WorldScript.cpp
+        ${ENGINE}/BlackBox.cpp
+        ${ENGINE}/Log.cpp
+        ${ENGINE}/GamePause.cpp
+        ${ENGINE}/BoneProbe.cpp
+        ${ENGINE}/core/Connection.cpp
+        ${ENGINE}/core/GameEvents.cpp
+        ${ENGINE}/core/Interpolation.cpp
+        ${ENGINE}/core/Protocol.cpp
+        ${ENGINE}/core/Session.cpp
+        ${ENGINE}/core/Socket.cpp
 )
 
-target_include_directories(CoopFreelancer PRIVATE src vendor/hitman-coop)
-
-target_link_libraries(CoopFreelancer PRIVATE ZHMModSDK ws2_32)
+target_include_directories(CoopFreelancer PRIVATE src ${ENGINE})
+target_link_libraries(CoopFreelancer PRIVATE ZHMModSDK ws2_32 iphlpapi)
