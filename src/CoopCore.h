@@ -15,7 +15,7 @@
 
 namespace cofl {
 
-constexpr const char* kVersion = "0.9";
+constexpr const char* kVersion = "1.0";
 
 inline uint64_t Hash64(std::string_view s) {
     uint64_t h = 14695981039346656037ull;

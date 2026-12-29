@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include <IPluginInterface.h>
 
@@ -18,6 +19,7 @@
 #include <FakeEngine.h>
 #else
 #include "SdkWorld.h"
+#include "Trainer.h"
 #include "coop/GameEvents.h"
 #include "coop/Session.h"
 
@@ -25,6 +27,10 @@ class ZAchievementManagerSimple;
 class ZDynamicObject;
 class IBaseCharacter;
 class ZKnowledge;
+class IFirearm;
+class ZHM5WeaponRecoilController;
+class ZSecuritySystemCamera;
+class ZSecuritySystemCameraManager;
 struct SHitInfo;
 #endif
 
@@ -55,6 +61,14 @@ private:
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetGameState, ZLevelManager* th, ZLevelManager::EGameState p_State);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnTryOpenMenu, ZGameUIManagerEntity* th, EGameUIMenu p_Menu, bool p_Force);
 
+    // Trainer
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnCamerasUpdate, ZSecuritySystemCameraManager* th, const SGameUpdateEvent& p_Event);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnCameraUpdate, ZSecuritySystemCamera* th, const SGameUpdateEvent& p_Event);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetBullets, IFirearm* th, int32_t p_Bullets);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnRecoil, ZHM5WeaponRecoilController* th, const TEntityRef<ZHM5ItemWeapon>& p_Weapon);
+
+    void UpdateTrainer(double p_Now);
+    void DrawTrainer();
     void OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent);
     void Start(bool p_Host);
     void Stop(const std::string& p_Why);
@@ -101,6 +115,14 @@ private:
     std::atomic<bool> m_PauseTogether { true };
     std::atomic<bool> m_IgnorePartnerKills { false };
     std::atomic<bool> m_SafehouseTogether { false };
+
+    Trainer m_Trainer;
+    std::atomic<bool> m_TrainerOn { false }; // in a level, with the safety lock open
+    std::vector<Trainer::Target> m_Targets;
+    double m_TargetsAt = 0;
+    ZActor* m_KillAsked = nullptr;
+    bool m_KillAll = false, m_GoToPartner = false;
+    bool m_ShowTrainer = false;
 
     bool m_ShowWindow = false;
     bool m_SettingsLoaded = false;

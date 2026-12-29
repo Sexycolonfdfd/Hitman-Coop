@@ -32,7 +32,12 @@ struct Session {
     SdkWorld& world; SessionConfig cfg; std::unique_ptr<IDatagramSocket> sock; Endpoint peer; SessionStatus st; bool left = false; int busy = 0; std::deque<std::string> out; std::vector<uint64_t> claims; SceneDesc redirect;
 };
 }
+struct Trainer { std::atomic<bool> ghostPeople { false }, ghostCameras { false }, ammo { false }, health { false }, aim { false }, oneHit { false }, showTargets { false };
+    struct Target { ZActor* actor = nullptr; std::string name; float x = 0, y = 0, z = 0, distance = 0; bool out = false; };
+    int applied = 0; void Apply() { ++applied; } void Forget() {} static inline std::vector<Target> targets; static inline std::vector<ZActor*> killed; static inline bool ours = true; static inline int weak = 0;
+    static std::vector<Target> FindTargets() { return targets; } static void Kill(ZActor* a) { killed.push_back(a); std::erase_if(targets, [&](auto& t) { return t.actor == a; }); } static bool IsOurs(const ZHM5ItemWeapon*) { return ours; } static void NextHitKills(ZActor*) { ++weak; } };
 struct SdkWorld {
+    int regrouped = 0; bool RegroupToPartner(std::string&) { ++regrouped; return true; }
     enum class ToastKind { Info, Partner, Chat, Warning }; struct Toast { std::string text; double time; };
     std::function<bool(const std::string&, const std::string&)> m_EventHook; std::vector<Toast> toasts; std::vector<std::string> engineEvents; coop::SceneDesc scene; bool in = false, pause = true, partnerKill = false, isPartner = false; int cleared = 0, noted = 0; double now = 0; std::vector<uint64_t> named;
     bool sounds = true; void SetSounds(bool p) { sounds = p; } void SetTrace(std::function<void(const std::string&)>) {} void NotifyAs(ToastKind, const std::string& t) { toasts.push_back({ t, now }); } void Notify(const std::string& t) { NotifyAs(ToastKind::Info, t); } std::vector<Toast> CopyToasts() const { return toasts; }

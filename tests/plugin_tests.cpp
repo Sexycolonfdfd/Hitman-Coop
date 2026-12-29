@@ -88,6 +88,24 @@ int main() {
     b.mod.m_Session->redirect = {}; b.Load("assembly:/x/miami/mine"); run(.1); CHECK(b.mod.m_World.in && !b.mod.m_World.onlyPeople && b.mod.m_World.pause);
     b.mod.m_SafehouseTogether = false; b.Load("assembly:/_pro/scenes/missions/snug/mine"); run(.1); CHECK(!b.mod.m_World.in && !b.mod.m_World.onlyPeople);
 
+    // Trainer: off until ticked, only in a mission, never with the lock closed
+    { auto& m = b.mod; auto& t = m.m_Trainer; ZSecuritySystemCamera cam; ZSecuritySystemCameraManager cams; SGameUpdateEvent ev; ZHM5ItemWeapon gun; ZHM5WeaponRecoilController rc; TEntityRef<ZHM5ItemWeapon> gr; int mag = -1;
+      Hooks::ZHM5ItemWeapon_SetBulletsInMagazine->orig = [&](IFirearm*, int32_t n) { mag = n; };
+      auto Cam = [&] { return Hooks::ZSecuritySystemCamera_FrameUpdate->Fire(&m, &cam, ev) && Hooks::ZSecuritySystemCameraManager_OnFrameUpdate->Fire(&m, &cams, ev); }; auto Shoot = [&](int n) { return Hooks::ZHM5ItemWeapon_SetBulletsInMagazine->Fire(&m, &gun, n); };
+      t.ghostCameras = t.ammo = t.aim = t.oneHit = true; run(.05); CHECK(!m.m_TrainerOn && !Cam() && !Shoot(3)); // the safehouse
+      b.Load("assembly:/x/miami/mine"); run(.2); CHECK(m.m_TrainerOn && t.applied > 0 && Cam());
+      CHECK(Shoot(3) && mag == 8); CHECK(!Shoot(8)); Trainer::ours = false; CHECK(!Shoot(3)); Trainer::ours = true;
+      CHECK(Hooks::ZHM5WeaponRecoilController_RecoilWeapon->Fire(&m, &rc, gr) && rc.m_vRecoil.x == 0);
+      ZActor n1, n2, n3; SHitInfo h; Hooks::ZActor_YouGotHit->Fire(&m, &n1, h); CHECK(Trainer::weak == 1);
+      Trainer::targets = { { &n1, "far", 0, 0, 0, 90 }, { &n2, "near", 0, 0, 0, 5 } }; run(.2); CHECK(m.m_Targets.size() == 2 && m.m_Targets[0].actor == &n2);
+      auto& cl = m.m_Session->claims; cl.clear(); m.m_KillAsked = &n3; run(.05); CHECK(Trainer::killed.empty()); // not in the level: nobody
+      m.m_KillAsked = &n1; run(.05); CHECK(Trainer::killed.size() == 1 && Trainer::killed[0] == &n1 && cl.size() == 1 && !m.m_KillAsked);
+      m.m_KillAll = true; run(.05); CHECK(Trainer::killed.size() == 2 && !m.m_KillAll); m.m_GoToPartner = true; run(.05); CHECK(m.m_World.regrouped == 1);
+      t.showTargets = true; Trainer::targets = { { &n2, "t", 0, 0, 0, 5 } }; run(.2); IRenderer r2; m.OnDraw3D(&r2); CHECK(r2.texts.size() == 2);
+      m.m_World.isPartner = true; run(.2); CHECK(m.m_Targets.empty()); m.m_World.isPartner = false;
+      m.m_ShowTrainer = true; m.OnDrawUI(true);
+      b.Server("https://config.hitman.io"); run(.05); CHECK(!m.m_TrainerOn && !Cam() && !Shoot(3)); }
+
     a.Server("https://config.hitman.io"); CHECK(!a.mod.m_Session );     // official servers: unlinks at once
     std::printf("%d checks, %d failed\n", g_Count, g_Fail); return g_Fail != 0;
 }

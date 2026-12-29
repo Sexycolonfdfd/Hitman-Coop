@@ -8,6 +8,7 @@
 // its FreelancerSeeder mod.
 #include "CoopFreelancer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -114,6 +115,10 @@ void CoopFreelancer::Init() {
     Hooks::ZEntitySceneContext_LoadScene->AddDetour(this, &CoopFreelancer::OnLoadScene);
     Hooks::ZEntitySceneContext_ClearScene->AddDetour(this, &CoopFreelancer::OnClearScene);
     Hooks::ZEntityManager_DeleteEntity->AddDetour(this, &CoopFreelancer::OnDeleteEntity);
+    Hooks::ZSecuritySystemCameraManager_OnFrameUpdate->AddDetour(this, &CoopFreelancer::OnCamerasUpdate);
+    Hooks::ZSecuritySystemCamera_FrameUpdate->AddDetour(this, &CoopFreelancer::OnCameraUpdate);
+    Hooks::ZHM5ItemWeapon_SetBulletsInMagazine->AddDetour(this, &CoopFreelancer::OnSetBullets);
+    Hooks::ZHM5WeaponRecoilController_RecoilWeapon->AddDetour(this, &CoopFreelancer::OnRecoil);
     Hooks::SignalOutputPin->AddDetour(this, &CoopFreelancer::OnSignalOutputPin);
     Hooks::ZActor_YouGotHit->AddDetour(this, &CoopFreelancer::OnActorHit);
     Hooks::ZHM5ItemWeapon_FireProjectiles->AddDetour(this, &CoopFreelancer::OnFireProjectiles);
@@ -311,6 +316,10 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th
         m_BusyToldAt = Now();
     }
     CoopLog::Info("scene", p_FullyUnload ? "clearing the level (1)" : "clearing the level (0)");
+    m_TrainerOn = false;
+    m_Trainer.Forget();
+    m_Targets.clear();
+    m_KillAsked = nullptr;
     m_World.OnSceneCleared();
     return HookResult<void>(HookAction::Continue());
 }
@@ -346,6 +355,7 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnActorHit, IBaseCharacter* th, const
 
     // An NPC our 47 hits is run by our game from this moment, so it reacts.
     if (m_World.HitByOurPlayer(&p_Hit)) {
+        if (m_TrainerOn && m_Trainer.oneHit) Trainer::NextHitKills(static_cast<ZActor*>(th));
         Lock s_Lock(m_Mutex);
         if (m_Session && m_Status.synced)
             if (const uint64_t s_Id = m_World.NpcIdOf(static_cast<ZActor*>(th)); s_Id != 0) m_Session->ClaimNpc(s_Id, Now());
@@ -356,9 +366,47 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnActorHit, IBaseCharacter* th, const
 DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bool p_MayStartSound) {
     if (th) {
         const auto s_Local = SDK()->GetLocalPlayer();
-        if (s_Local && th->m_pOwner == s_Local.m_entityRef) m_World.OnOwnShot(); // guards in earshot come and look
+        if (s_Local && th->m_pOwner == s_Local.m_entityRef) {
+            m_World.OnOwnShot(); // guards in earshot come and look
+            if (m_TrainerOn && m_Trainer.aim) {
+                const bool s_Fired = p_Hook->CallOriginal(th, p_MayStartSound);
+                th->m_fPrecisionFactor = 0.f; // the next shot has no spread
+                return HookResult<bool>(HookAction::Return(), s_Fired);
+            }
+        }
     }
     return HookResult<bool>(HookAction::Continue());
+}
+
+// --- Trainer: the game asks, and gets our answer while a cheat is ticked --------
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnCamerasUpdate, ZSecuritySystemCameraManager* th, const SGameUpdateEvent& p_Event) {
+    if (m_TrainerOn && m_Trainer.ghostCameras) return HookResult<void>(HookAction::Return());
+    return HookResult<void>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnCameraUpdate, ZSecuritySystemCamera* th, const SGameUpdateEvent& p_Event) {
+    if (m_TrainerOn && m_Trainer.ghostCameras) return HookResult<void>(HookAction::Return());
+    return HookResult<void>(HookAction::Continue());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnSetBullets, IFirearm* th, int32_t p_Bullets) {
+    if (!m_TrainerOn || !m_Trainer.ammo || !th) return HookResult<void>(HookAction::Continue());
+
+    auto* s_Weapon = static_cast<ZHM5ItemWeapon*>(th);
+    const int32_t s_Full = th->GetMagazineCapacity();
+    if (p_Bullets >= s_Full || !Trainer::IsOurs(s_Weapon)) return HookResult<void>(HookAction::Continue());
+
+    if (s_Weapon->m_nBulletsFired == s_Weapon->m_nBulletsToFire) s_Weapon->m_nBulletsFired = 0;
+    p_Hook->CallOriginal(th, s_Full); // always a full magazine, so never a reload either
+    return HookResult<void>(HookAction::Return());
+}
+
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnRecoil, ZHM5WeaponRecoilController* th, const TEntityRef<ZHM5ItemWeapon>& p_Weapon) {
+    if (!m_TrainerOn || !m_Trainer.aim) return HookResult<void>(HookAction::Continue());
+    p_Hook->CallOriginal(th, p_Weapon);
+    th->m_vRecoil = SVector2(0.f, 0.f);
+    return HookResult<void>(HookAction::Return());
 }
 
 DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnActorSetOutfit, ZActor* th, TEntityRef<ZGlobalOutfitKit> p_Outfit, int32_t p_Charset,
@@ -436,6 +484,83 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnTryOpenMenu, ZGameUIManagerEntity* 
 }
 
 // --- Every frame, on the game thread ----------------------------------------
+
+// Only in a level (not the safehouse or menus), and only while the safety lock is open.
+void CoopFreelancer::UpdateTrainer(double p_Now) {
+    m_TrainerOn = m_PrivateServer && m_World.IsInScene() && !m_World.OnlyPeople();
+    if (!m_TrainerOn) {
+        m_Trainer.Forget();
+        m_Targets.clear();
+        m_KillAsked = nullptr;
+        m_KillAll = m_GoToPartner = false;
+        return;
+    }
+
+    m_Trainer.Apply();
+
+    if (p_Now - m_TargetsAt >= 0.1 || m_KillAsked || m_KillAll) {
+        m_TargetsAt = p_Now;
+        m_Targets = Trainer::FindTargets();
+        std::erase_if(m_Targets, [&](const Trainer::Target& t) { return m_World.IsPartnerActor(t.actor); });
+        std::sort(m_Targets.begin(), m_Targets.end(), [](const Trainer::Target& a, const Trainer::Target& b) { return a.distance < b.distance; });
+    }
+
+    if (m_KillAsked || m_KillAll) {
+        for (const auto& s_Target : m_Targets) {
+            if (!m_KillAll && s_Target.actor != m_KillAsked) continue; // only someone still in the level
+            // Ours from now on, so the partner's game follows and has them dead too.
+            if (m_Session && m_Status.synced)
+                if (const uint64_t s_Id = m_World.NpcIdOf(s_Target.actor); s_Id != 0) m_Session->ClaimNpc(s_Id, p_Now);
+            CoopLog::Info("trainer", "kill: " + s_Target.name + (s_Target.out ? " (knocked out)" : ""));
+            Trainer::Kill(s_Target.actor);
+        }
+        m_KillAsked = nullptr;
+        m_KillAll = false;
+        m_TargetsAt = 0;
+    }
+
+    if (m_GoToPartner) {
+        m_GoToPartner = false;
+        std::string s_Why;
+        if (!m_Session || !m_Status.synced) Say("You're not in the same level as your partner.");
+        else if (!m_World.RegroupToPartner(s_Why)) Say("Can't go there: " + s_Why + ".");
+    }
+}
+
+void CoopFreelancer::DrawTrainer() {
+    ImGui::SetNextWindowSize(ImVec2(360.f, 0.f), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin(ICON_MD_TUNE " Trainer", &m_ShowTrainer)) {
+        if (!m_PrivateServer) ImGui::TextWrapped("LOCKED: only works while the game is on your Peacock server.");
+        else {
+            const auto Tick = [](const char* p_Label, std::atomic<bool>& p_On) { bool s_On = p_On; if (ImGui::Checkbox(p_Label, &s_On)) p_On = s_On; };
+            Tick("Ghost: people can't see you", m_Trainer.ghostPeople);
+            Tick("Ghost: cameras off", m_Trainer.ghostCameras);
+            Tick("Infinite health", m_Trainer.health);
+            Tick("Infinite ammo, no reload", m_Trainer.ammo);
+            Tick("Perfect aim (no recoil or spread)", m_Trainer.aim);
+            Tick("One-hit kills", m_Trainer.oneHit);
+            Tick("See targets through walls", m_Trainer.showTargets);
+            ImGui::Separator();
+
+            if (!m_TrainerOn) ImGui::TextWrapped("Starts working once you're in a mission.");
+            else {
+                if (ImGui::Button("Go to partner")) m_GoToPartner = true;
+                ImGui::Separator();
+                if (m_Targets.empty()) ImGui::TextWrapped("No living targets here.");
+                else {
+                    if (ImGui::Button("Kill all targets")) m_KillAll = true;
+                    for (size_t i = 0; i < m_Targets.size(); ++i) {
+                        const auto& s_Target = m_Targets[i];
+                        if (ImGui::Button(("Kill##" + std::to_string(i)).c_str())) m_KillAsked = s_Target.actor;
+                        ImGui::SameLine();
+                        ImGui::Text("%.40s  %.0f m%s", s_Target.name.c_str(), s_Target.distance, s_Target.out ? "  (knocked out)" : "");
+                    }
+                }
+            }
+        }
+    }
+    ImGui::End();
+}
 
 // Tells the partner how our loading is going, so they wait instead of dropping us.
 void CoopFreelancer::UpdateLoading(double p_Now, double p_FrameGap) {
@@ -516,6 +641,7 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     }
     const bool s_JustEntered = m_World.UpdateSceneState();
     if (s_JustEntered) m_Tally.Reset();
+    UpdateTrainer(s_Now);
 
     if (!m_PrivateServer) { // locked: nothing below runs on the official servers
         if (m_Session) Stop("The game left the private server");
@@ -580,6 +706,7 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
 
 void CoopFreelancer::OnDrawMenu() {
     if (ImGui::Button(ICON_MD_GROUP " CO-OP")) m_ShowWindow = !m_ShowWindow;
+    if (ImGui::Button(ICON_MD_TUNE " TRAINER")) m_ShowTrainer = !m_ShowTrainer;
 }
 
 void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
@@ -610,6 +737,7 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
         ImGui::End();
     }
 
+    if (p_HasFocus && m_ShowTrainer) DrawTrainer();
     if (!p_HasFocus || !m_ShowWindow) return;
 
     ImGui::SetNextWindowSize(ImVec2(460.f, 0.f), ImGuiCond_FirstUseEver);
@@ -679,6 +807,18 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
 
 void CoopFreelancer::OnDraw3D(IRenderer* p_Renderer) {
     Lock s_Lock(m_Mutex);
+
+    if (m_TrainerOn && m_Trainer.showTargets) {
+        for (const auto& s_Target : m_Targets) {
+            const SVector3 s_Over(s_Target.x, s_Target.y, s_Target.z + 2.f);
+            SVector2 s_Spot;
+            if (!p_Renderer->IsPointInsideViewFrustum(s_Over) || !p_Renderer->WorldToScreen(s_Over, s_Spot)) continue;
+            char s_Name[80];
+            snprintf(s_Name, sizeof(s_Name), "%.40s  %.0f m", s_Target.name.c_str(), s_Target.distance);
+            p_Renderer->DrawText2D(std::string(s_Name), s_Spot, SVector4(1.f, 0.3f, 0.3f, 1.f), 0.f, 0.5f, TextAlignment::Center, TextAlignment::Bottom);
+        }
+    }
+
     coop::Vec3 s_At;
     coop::Transform s_Me;
     if (!m_Session || !m_Status.synced || !m_World.GetPartnerPosition(s_At) || !m_World.GetLocalAvatar(s_Me)) return;
