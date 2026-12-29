@@ -20,6 +20,8 @@ All are unchanged except `SdkWorld.cpp` and `SdkWorld.h` (changed for CoopFreela
 - Anything that stops our game pauses the partner's, not only menus (a photo just taken).
 - The item in hand is read from the game's own record of what is in 47's hands and on his back; if that
   isn't found, only an item within reach and moving, not a holstered one left elsewhere.
+- Items made for the stand-in, and copies of the partner's items, are hidden and kept when they are no
+  longer needed, not destroyed while the level runs: the game still held one.
 - The stand-in is deleted once its level is cleared: it isn't the level's, and came along into the next.
 - One more guard in the game: someone in a guard's outfit who was never in an AI group's list of guards
   isn't taken out of it (the stand-in, after a change of disguise).

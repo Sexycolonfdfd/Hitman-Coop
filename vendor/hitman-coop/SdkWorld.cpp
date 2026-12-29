@@ -263,6 +263,7 @@ void SdkWorld::OnSceneCleared() {
 
     m_BodyUnseen.clear();
     m_DragWatch.clear();
+    m_Parked.clear(); // the level's, freed with it
     m_Finishing.clear();
     m_NoLongerOut.clear();
     m_SeenOut.clear();
@@ -4223,8 +4224,7 @@ void SdkWorld::RemoveCopy(uint64_t p_Id) {
         if (auto* s_Item = s_It->second.item.QueryInterface<ZHM5Item>(); s_Item && !Owner47().Has(s_Item->m_pOwner)) {
             SetItemShown(s_Item, s_It->second.item, false);
 
-            if (Globals::WorldInventory)
-                Functions::ZWorldInventory_DestroyItem->Call(Globals::WorldInventory, TEntityRef<IItemBase>(s_It->second.item));
+            ParkItem(s_It->second.item); // changed for CoopFreelancer: was destroyed at once
         }
     }
 
@@ -5735,11 +5735,36 @@ int SdkWorld::ForgetStandInItem(const ZEntityRef& p_Item) {
     return ForgetItemRaw(s_Handler->m_pAttachmentHandler, reinterpret_cast<void**>(&s_Handler->m_rMainWeapon), 3, RawEntity(p_Item));
 }
 
+void SdkWorld::ParkItem(const ZEntityRef& p_Item) {
+    if (!p_Item)
+        return;
+
+    if (auto* s_Item = p_Item.QueryInterface<ZHM5Item>())
+        SetItemShown(s_Item, p_Item, false);
+
+    m_Parked.push_back({ TEntityRef<IItem>(p_Item), m_Now });
+
+    // So they don't pile up in a long mission: the oldest is destroyed after all, once it has been out of
+    // use for a minute and our 47 is nowhere near it.
+    if (m_Parked.size() <= 40 || m_Now - m_Parked.front().at < 60.0 || !Globals::WorldInventory)
+        return;
+
+    coop::Transform s_Local;
+    const ZEntityRef s_Old = m_Parked.front().item.m_entityRef;
+    const auto* s_Spatial = s_Old ? s_Old.QueryInterface<ZSpatialEntity>() : nullptr;
+
+    if (!s_Spatial || !GetLocalAvatar(s_Local) || coop::Distance(ToTransform(s_Spatial->GetObjectToWorldMatrix()).pos, s_Local.pos) < 30.f)
+        return;
+
+    Functions::ZWorldInventory_DestroyItem->Call(Globals::WorldInventory, TEntityRef<IItemBase>(s_Old));
+    m_Parked.pop_front();
+}
+
 void SdkWorld::DropStandInItem(StandInSlot& p_Slot) {
     if (p_Slot.item && m_PartnerActor) {
         m_PartnerActor->ReleaseItem(p_Slot.item, false);
         const int s_Forgotten = ForgetStandInItem(p_Slot.item.m_entityRef);
-        Functions::ZWorldInventory_DestroyItem->Call(Globals::WorldInventory, TEntityRef<IItemBase>(p_Slot.item.m_entityRef));
+        ParkItem(p_Slot.item.m_entityRef); // changed for CoopFreelancer: was destroyed at once
         BlackBox::Note("standin", "item %s taken (%d stale refs cleared%s)", p_Slot.shown.c_str(), s_Forgotten,
             s_Forgotten < 0 ? ": layout not as expected" : "");
         m_StandInChangedAt = m_Now;
@@ -5750,6 +5775,7 @@ void SdkWorld::DropStandInItem(StandInSlot& p_Slot) {
 
     p_Slot.item = {};
     p_Slot.shown.clear();
+    p_Slot.hidden = false;
 }
 
 void SdkWorld::UpdateStandInItem() {
@@ -5775,7 +5801,27 @@ void SdkWorld::UpdateStandInSlot(StandInSlot& p_Slot, const char* p_Where) {
 
     p_Slot.ticket = 0;
 
-    if (s_Want == p_Slot.shown && (s_Want.empty() || p_Slot.item))
+    // Changed for CoopFreelancer: put away, it stays there out of sight, and shows again when the partner
+    // takes it out again: nothing is made or destroyed for that.
+    if (p_Slot.item && (s_Want.empty() || s_Want == p_Slot.shown)) {
+        if (const bool s_Hide = s_Want.empty(); s_Hide != p_Slot.hidden) {
+            p_Slot.hidden = s_Hide;
+
+            if (auto* s_Item = p_Slot.item.m_entityRef.QueryInterface<ZHM5Item>()) {
+                SetItemShown(s_Item, p_Slot.item.m_entityRef, !s_Hide);
+
+                if (s_Item->m_rItemPickupEnabled.m_entityRef)
+                    s_Item->m_rItemPickupEnabled.m_entityRef.SetProperty("m_bValue", false);
+            }
+
+            if (m_Trace)
+                m_Trace("held item: " + p_Slot.shown + (s_Hide ? " put away (" : " out again (") + p_Where + ")");
+        }
+
+        return;
+    }
+
+    if (s_Want.empty() && p_Slot.shown.empty())
         return;
 
     DropStandInItem(p_Slot);
