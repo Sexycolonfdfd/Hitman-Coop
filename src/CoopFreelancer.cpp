@@ -159,41 +159,86 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZString*, OnGetConfigHost, ZOnlineVersionCo
 
 // --- Same campaign for both players ----------------------------------------
 
+// The host's board is told to the partner as it is made. The joining game makes its own from the same roll:
+// at once if it is here already, or again when it arrives, since both often come back to the safehouse
+// together and either can be first.
 DEFINE_PLUGIN_DETOUR(CoopFreelancer, ZEvergreenCampaignManager*, OnGenerateCampaign, ZEvergreenCampaignManager* th) {
     Lock s_Lock(m_Mutex);
+    // Setting the seed below can make the game roll again from inside: that one just goes ahead.
+    if (m_Rolling || !m_PrivateServer) return { HookAction::Continue() };
 
-    CoopLog::Info("campaign", std::string("the game makes a campaign (") + (!m_Session ? "not linked" : m_Host ? "host" : "joined") + (m_World.OnlyPeople() ? ", safehouse together)" : ")"));
-    if (m_PrivateServer && m_Session) {
-        auto& s_SeedEntity = th->m_rSeed.m_entityRef;
+    const auto s_Mine = Campaign::Read(th);
+    CoopLog::Info("campaign", std::string("board made (") + (!m_Session ? "not linked" : m_Host ? "host" : "joined") + "), our own roll: " +
+        (s_Mine ? Campaign::ToText(*s_Mine) : "couldn't be read"));
+    m_Manager = th;
 
-        if (m_Host) {
-            m_Seed = s_SeedEntity.GetProperty<int>("m_nValue").Get();
-            m_HasSeed = true;
-            SendSeed();
-            Say("New campaign shared. Your partner can start theirs now.");
+    if (!m_Session || m_Host) {
+        m_UsedRoll = s_Mine;
+        if (s_Mine) {
+            m_OwnRoll = s_Mine;
+            SetSetting("coop", "last_roll", Campaign::ToText(*s_Mine)); // for a partner who links after a restart
+            if (m_Session) {
+                m_Roll = s_Mine;
+                SendRoll();
+                Say("New campaigns shared with your partner.");
+            }
         }
-        else if (m_HasSeed && m_Status.state == coop::SessionState::Connected) {
-            CoopLog::Info("campaign", "giving it the host's seed");
-            s_SeedEntity.SignalInputPin("SetValue", ZObjectRef::From(m_Seed));
-            CoopLog::Info("campaign", "seed given");
-            Say("Using your partner's campaign.");
-        }
-        else Say("Not using a shared campaign: the host has to start one first.");
+        return { HookAction::Continue() };
     }
-    return { HookAction::Continue() };
+
+    if (!m_Roll) {
+        m_UsedRoll = s_Mine;
+        Say("Your own campaigns for now. They change to the host's as soon as the host has some.");
+        return { HookAction::Continue() };
+    }
+
+    m_Rolling = true;
+    ZEvergreenCampaignManager* s_Result = nullptr;
+    {
+        const Campaign::Borrowed s_Borrowed(th, *m_Roll);
+        if (!s_Mine || s_Mine->seed != m_Roll->seed) th->m_rSeed.m_entityRef.SignalInputPin("SetValue", ZObjectRef::From(static_cast<int>(m_Roll->seed)));
+        s_Result = p_Hook->CallOriginal(th);
+    }
+    m_Rolling = false;
+    m_UsedRoll = m_Roll;
+    CoopLog::Info("campaign", "board made from the host's roll: " + Campaign::ToText(*m_Roll));
+    Say("You have the host's campaigns.");
+    return HookResult<ZEvergreenCampaignManager*>(HookAction::Return(), s_Result);
 }
 
-void CoopFreelancer::SendSeed() {
-    if (m_Session && m_Host && m_HasSeed) m_Session->SendMissionEvent("Cofl_Seed", std::to_string(m_Seed));
+void CoopFreelancer::SendRoll() {
+    if (m_Session && m_Host && m_Roll) m_Session->SendMissionEvent("Cofl_Roll", Campaign::ToText(*m_Roll));
+}
+
+// The host's roll came after our board was made: made again, once nothing is open that could be showing it.
+void CoopFreelancer::UpdateCampaign(double p_Now) {
+    if (!m_Session || m_Host || !m_PrivateServer || !m_Manager || !m_Roll || !m_UsedRoll || *m_UsedRoll == *m_Roll) {
+        m_RemakeAt = -1;
+        return;
+    }
+    if (Campaign::Running(m_Manager)) {
+        if (m_ToldRoll != m_Roll) {
+            m_ToldRoll = m_Roll;
+            CoopLog::Info("campaign", "the host's board differs, but a campaign is already picked here");
+            Say("The host has different campaigns. To match, give up yours and pick the same one as the host.");
+        }
+        return;
+    }
+    if (!GamePause::StoppedBy().empty()) { m_RemakeAt = -1; return; }
+    if (m_RemakeAt < 0) m_RemakeAt = p_Now + 1.0;
+    if (p_Now < m_RemakeAt) return;
+    m_RemakeAt = -1;
+    CoopLog::Info("campaign", "making the board again for the host's roll");
+    Hooks::ZEvergreenCampaignManager_OnGenerate->Call(m_Manager); // comes back to the hook above
+    if (m_UsedRoll != m_Roll) m_UsedRoll = m_Roll; // never more than one try per roll
 }
 
 // Messages of our own, sent among the engine's. True when it was one.
 bool CoopFreelancer::OnPartnerMessage(const std::string& p_Name, const std::string& p_Text) {
-    if (p_Name == "Cofl_Seed") {
-        if (const auto s_Seed = cofl::ParseSeed(p_Text); s_Seed && !m_Host) {
-            if (!m_HasSeed || m_Seed != *s_Seed) Say("Your partner's campaign is ready. You can start a new Freelancer campaign now.");
-            m_Seed = *s_Seed;
-            m_HasSeed = true;
+    if (p_Name == "Cofl_Roll") {
+        if (const auto s_Roll = Campaign::Parse(p_Text); s_Roll && !m_Host) {
+            CoopLog::Info("campaign", "the host's roll: " + Campaign::ToText(*s_Roll));
+            m_Roll = s_Roll;
         }
         return true;
     }
@@ -227,6 +272,7 @@ void CoopFreelancer::Start(bool p_Host) {
     s_Config.modVersion = cofl::kVersion;
 
     m_Host = p_Host;
+    if (p_Host) m_Roll = m_OwnRoll;
     m_WrongCode = s_Socket->WrongCode();
     m_Session = std::make_unique<coop::Session>(m_World, s_Config);
     if (p_Host) m_Session->Host(std::move(s_Socket));
@@ -244,7 +290,7 @@ void CoopFreelancer::Stop(const std::string& p_Why) {
     m_WrongCode.reset();
     m_Status = {};
     m_WasConnected = false;
-    m_HasSeed = false;
+    m_Roll.reset();
     m_RetryAt = -1;
     m_BusyTold = false;
     m_Message = "Not linked.";
@@ -323,6 +369,8 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th
     m_Trainer.Forget();
     m_Targets.clear();
     m_KillAsked = nullptr;
+    m_Manager = nullptr;
+    m_UsedRoll.reset();
     m_World.OnSceneCleared();
     return HookResult<void>(HookAction::Continue());
 }
@@ -682,6 +730,7 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     if (s_JustEntered) m_Tally.Reset();
     UpdateTrainer(s_Now);
     UpdateMoney(s_Now);
+    UpdateCampaign(s_Now);
 
     if (!m_PrivateServer) { // locked: nothing below runs on the official servers
         if (m_Session) Stop("The game left the private server");
@@ -708,7 +757,7 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         const bool s_Connected = m_Status.state == coop::SessionState::Connected;
         if (s_Connected != m_WasConnected) {
             m_WasConnected = s_Connected;
-            if (s_Connected) SendSeed(); // a partner who came back gets the campaign again
+            if (s_Connected) SendRoll(); // a partner who came back gets the campaign again
         }
 
         if (s_Connected) m_Message = "Linked with " + m_Status.peerName + ".";
@@ -719,11 +768,9 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         if (!m_Host && m_Status.state == coop::SessionState::Failed) {
             if (m_RetryAt < 0) m_RetryAt = s_Now + 5.0;
             else if (s_Now >= m_RetryAt) {
-                const bool s_HadSeed = m_HasSeed;
-                const int s_Seed = m_Seed;
+                const auto s_Roll = m_Roll;
                 Start(false);
-                m_HasSeed = s_HadSeed;
-                m_Seed = s_Seed;
+                m_Roll = s_Roll;
             }
         }
         else m_RetryAt = -1;
@@ -755,6 +802,7 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
     if (!m_SettingsLoaded) {
         m_SettingsLoaded = true;
         snprintf(m_Name, sizeof(m_Name), "%s", GetSetting("coop", "name", "Player").c_str());
+        if (!m_OwnRoll) m_OwnRoll = Campaign::Parse(Text(GetSetting("coop", "last_roll", "")));
         snprintf(m_Address, sizeof(m_Address), "%s", GetSetting("coop", "address", "").c_str());
         m_Port = static_cast<int>(GetSettingInt("coop", "port", 47047));
         m_PauseTogether = GetSettingBool("coop", "pause_together", true);
@@ -814,7 +862,7 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
             }
             else {
                 if (m_Host && !m_MyAddress.empty()) ImGui::Text("Your partner joins with: %s", m_MyAddress.c_str());
-                if (m_HasSeed) ImGui::Text("Campaign seed: %d", m_Seed);
+                if (m_Roll) ImGui::Text("Campaign seed: %d", static_cast<int>(m_Roll->seed));
                 else ImGui::TextWrapped("%s", m_Host ? "Start a new Freelancer campaign to share it, or carry on with the one you both have."
                                                       : "For a new campaign, wait for the host to start theirs first.");
                 if (m_Status.synced) ImGui::Text("Same level: yes. People shared: %d", static_cast<int>(m_Status.npcsTracked));

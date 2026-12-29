@@ -40,15 +40,25 @@ int main() {
     CHECK(!a.Linked() && !b.Linked() && a.mod.m_Message.find("don't match") != std::string::npos);
     snprintf(b.mod.m_Code, 33, "brothers"); b.mod.Start(false); b.Generate(); CHECK(b.seed == 222); // host has no campaign yet
     run(.3); CHECK(a.Linked() && b.Linked() && b.mod.m_Status.peerName == "Me");
-    a.Generate(); run(.2); b.Generate(); CHECK(a.seed == 111 && b.seed == 111);
+    // The board: the same roll for both, whoever is first, with the host's rank borrowed and given back
+    int boardSeed = 0, boardRank = 0, made = 0;
+    Hooks::ZEvergreenCampaignManager_OnGenerate->orig = [&](ZEvergreenCampaignManager* c) { boardSeed = *c->m_rSeed.m_entityRef.seed; boardRank = c->borrowedRank; ++made; if (made == 1) Hooks::ZEvergreenCampaignManager_OnGenerate->Fire(&b.mod, c); return c; };
+    Hooks::ZEvergreenCampaignManager_OnGenerate->call = [&](ZEvergreenCampaignManager* c) { Hooks::ZEvergreenCampaignManager_OnGenerate->Fire(&b.mod, c); return c; };
+    a.camp.rank = 3; b.camp.rank = 1;
+    a.Generate(); CHECK(a.seed == 111); run(.5); CHECK(made == 0); // told, but not swapped under them at once
+    run(1); CHECK(made == 1 && boardSeed == 111 && boardRank == 3 && b.seed == 111 && b.camp.rank == 1 && b.camp.borrowedRank == -1);
+    run(1.5); CHECK(made == 1); b.Generate(); CHECK(made == 2 && boardRank == 3);
+    a.seed = 500; a.Generate(); GamePause::by = "UI_Menus"; run(1.5); CHECK(made == 2); GamePause::by = ""; run(1.5); CHECK(made == 3 && boardSeed == 500); // not while a menu is open
+    b.camp.running = true; a.seed = 111; a.Generate(); run(1.5); CHECK(made == 3 && b.mod.m_World.toasts.back().text.find("give up yours") != std::string::npos); b.camp.running = false; run(1.3); CHECK(made == 4 && boardSeed == 111);
+    CHECK(!Campaign::Parse("5") && !Campaign::Parse("1 2 3 2 0 1 0 1") && !Campaign::Parse("1 2 0 1 0 1 0 1 9") && !Campaign::Parse("") && Campaign::Parse("-7 2 0 1 0 1 0 1")->seed == -7);
     // Campaign again after the partner relinks
-    b.mod.Stop("x"); CHECK(!b.mod.m_HasSeed); run(.1); a.mod.m_WasConnected = false; b.mod.Start(false); run(.4); CHECK(b.mod.m_HasSeed && b.mod.m_Seed == 111);
+    b.mod.Stop("x"); CHECK(!b.mod.m_Roll); run(.1); a.mod.m_WasConnected = false; b.mod.Start(false); run(.4); CHECK(b.mod.m_Roll && b.mod.m_Roll->seed == 111);
     // The joining side retries by itself, and keeps the campaign
-    b.mod.m_Session->st.state = coop::SessionState::Failed; b.mod.m_Session->sock = cofl::CodeSocket::Open(0, "zzzz", b.mod.m_Message); run(.1); CHECK(b.mod.m_RetryAt > 0); b.mod.m_RetryAt = 1; run(.4); CHECK(b.Linked() && b.mod.m_Seed == 111);
+    b.mod.m_Session->st.state = coop::SessionState::Failed; b.mod.m_Session->sock = cofl::CodeSocket::Open(0, "zzzz", b.mod.m_Message); run(.1); CHECK(b.mod.m_RetryAt > 0); b.mod.m_RetryAt = 1; run(.4); CHECK(b.Linked() && b.mod.m_Roll->seed == 111);
 
     b.mod.m_Session->SendMissionEvent("Cofl_Call", ""); b.mod.m_Session->SendMissionEvent("Coop_Kill", "x"); run(.2);
     CHECK(a.mod.m_World.toasts.back().text == "Bro needs you!"); CHECK(a.mod.m_World.engineEvents.size() == 1 && a.mod.m_World.engineEvents[0] == "Coop_Kill");
-    b.mod.m_Session->SendMissionEvent("Cofl_Seed", "5"); run(.1); CHECK(a.mod.m_Seed == 111); // only the host decides the campaign
+    b.mod.m_Session->SendMissionEvent("Cofl_Roll", "5 1 0 1 0 1 0 1"); run(.1); CHECK(a.mod.m_Roll->seed == 111); // only the host decides the campaign
 
     CHECK(!a.mod.m_World.sounds && !b.mod.m_World.sounds); // no Windows alert sound on notices
     // Levels: joined in the host's version, our own PC's parts kept; the safehouse never shared

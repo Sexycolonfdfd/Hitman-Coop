@@ -32,6 +32,9 @@ struct Session {
     SdkWorld& world; SessionConfig cfg; std::unique_ptr<IDatagramSocket> sock; Endpoint peer; SessionStatus st; bool left = false; int busy = 0; std::deque<std::string> out; std::vector<uint64_t> claims; SceneDesc redirect;
 };
 }
+#include "../../src/Campaign.h"
+namespace Campaign { inline std::optional<Roll> Read(ZEvergreenCampaignManager* m) { return Parse(ToText({ m->m_rSeed.m_entityRef.template GetProperty<int>("").Get(), { m->rank, 0, 1, 0, 6, 1, 1 } })); } inline bool Running(ZEvergreenCampaignManager* m) { return m->running; }
+inline Borrowed::Borrowed(ZEvergreenCampaignManager* m, const Roll& r) : m_Manager(m) { m->borrowedRank = r.numbers[0]; } inline Borrowed::~Borrowed() { m_Manager->borrowedRank = -1; } }
 namespace Money { constexpr int c_Most = 9999999; inline int has = -1; inline int Get() { return has; } inline bool Set(int n) { if (has < 0) return false; has = n; return true; } inline std::string Describe() { return has < 0 ? "none" : "one"; } }
 struct Trainer { std::atomic<bool> ghostPeople { false }, ghostCameras { false }, ammo { false }, health { false }, aim { false }, oneHit { false }, showTargets { false };
     struct Target { ZActor* actor = nullptr; std::string name; float x = 0, y = 0, z = 0, distance = 0; bool out = false; };

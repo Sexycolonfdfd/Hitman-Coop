@@ -13,6 +13,7 @@
 
 #include <IPluginInterface.h>
 
+#include "Campaign.h"
 #include "CodeSocket.h"
 #include "CoopCore.h"
 #ifdef COFL_FAKE_GAME
@@ -77,7 +78,8 @@ private:
     void TickSession(double p_Now, float p_Dt);
     void UpdateLoading(double p_Now, double p_FrameGap);
     bool OnPartnerMessage(const std::string& p_Name, const std::string& p_Text);
-    void SendSeed();
+    void SendRoll();
+    void UpdateCampaign(double p_Now);
     void Say(const std::string& p_Text) { m_World.Notify(p_Text); }
     static double Now();
 
@@ -102,8 +104,13 @@ private:
     std::string m_Message = "Not linked.";
     std::string m_MyAddress, m_MyTailscale;
 
-    bool m_HasSeed = false;      // host: ours; joining: the partner's
-    int m_Seed = 0;
+    std::optional<Campaign::Roll> m_Roll;     // the shared one: the host's
+    std::optional<Campaign::Roll> m_OwnRoll;  // our game's last, kept for when we host
+    std::optional<Campaign::Roll> m_UsedRoll; // what the board in this safehouse was made from
+    std::optional<Campaign::Roll> m_ToldRoll;
+    ZEvergreenCampaignManager* m_Manager = nullptr; // while its safehouse is loaded
+    bool m_Rolling = false;
+    double m_RemakeAt = -1;
 
     double m_LastFrame = 0;
     std::string m_StoppedBy; // what has our game stopped, for the log

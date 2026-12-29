@@ -19,7 +19,7 @@ template <class T> struct HookResult { T v {}; bool has; HookResult(HookAction::
 template <> struct HookResult<void> { bool has; HookResult(HookAction::Return) : has(true) {} HookResult(HookAction::Continue) : has(false) {} };
 template <class F> struct Hook;
 template <class R, class... A> struct Hook<R(A...)> { using D = HookResult<R> (*)(void*, Hook*, A...); std::map<void*, D> d; std::function<R(A...)> orig;
-  template <class C> void AddDetour(C* c, D f) { d[c] = f; } R CallOriginal(A... a) { if (orig) return orig(a...); return R(); } bool Fire(void* who, A... a) { return d.at(who)(who, this, a...).has; } };
+  template <class C> void AddDetour(C* c, D f) { d[c] = f; } R CallOriginal(A... a) { if (orig) return orig(a...); return R(); } std::function<R(A...)> call; R Call(A... a) { if (call) return call(a...); return R(); } bool Fire(void* who, A... a) { return d.at(who)(who, this, a...).has; } };
 #define DECLARE_PLUGIN_DETOUR(C, R, N, ...) template <class... A> static HookResult<R> N(void* c, Hook<R(A...)>* h, A... a) { return static_cast<C*>(c)->N##_I(h, a...); } template <class H> HookResult<R> N##_I(H* p_Hook, __VA_ARGS__)
 #define DEFINE_PLUGIN_DETOUR(C, R, N, ...) template <class H> HookResult<R> C::N##_I(H* p_Hook, __VA_ARGS__)
 #define DECLARE_ZHM_PLUGIN(X)
@@ -30,7 +30,7 @@ struct ZObjectRef { int v = 0; static ZObjectRef From(int i) { return { i }; } b
 struct FakeProp { int v; int Get() const { return v; } };
 struct ZEntityRef { void* m_pObj = nullptr; int* seed = nullptr; template <class T> FakeProp GetProperty(const char*) const { return { *seed }; } void SignalInputPin(const char*, const ZObjectRef& o) const { *seed = o.v; } bool operator==(const ZEntityRef& o) const { return m_pObj == o.m_pObj; } };
 template <class T> struct TEntityRef { ZEntityRef m_entityRef; T* m_pInterfaceRef = nullptr; operator bool() const { return m_pInterfaceRef; } };
-struct ZEvergreenCampaignManager { TEntityRef<int> m_rSeed; };
+struct ZEvergreenCampaignManager { TEntityRef<int> m_rSeed; int rank = 1; bool running = false; int borrowedRank = -1; };
 struct IBaseCharacter {}; struct ZActor : IBaseCharacter {}; struct SHitInfo {}; struct IFirearm { int cap = 8; int GetMagazineCapacity() const { return cap; } }; struct ZHM5ItemWeapon : IFirearm { ZEntityRef m_pOwner; uint16_t m_nBulletsFired = 0, m_nBulletsToFire = 1; float m_fPrecisionFactor = 1; }; struct ZSecuritySystemCameraManager {}; struct ZSecuritySystemCamera {}; struct ZHM5WeaponRecoilController { SVector2 m_vRecoil { 1, 1 }; }; struct ZGlobalOutfitKit {}; struct ZHitman5 {}; struct ZGameUIManagerEntity {}; struct ZAchievementManagerSimple {}; struct ZKnowledge {};
 enum class EGameTension { EGT_Undefined, EGT_Ambient, EGT_Agitated, EGT_Searching }; enum class EGameUIMenu { eUIMenu_PauseMenu = 1 };
 struct ZDynamicObject { std::string json; };
