@@ -89,6 +89,7 @@ private:
     int m_Seed = 0;
 
     double m_LastFrame = 0;
+    std::string m_StoppedBy; // what has our game stopped, for the log
     bool m_BusyTold = false;
     double m_BusyToldAt = 0, m_SmoothSince = 0;
     std::atomic<int> m_LevelState { -1 };

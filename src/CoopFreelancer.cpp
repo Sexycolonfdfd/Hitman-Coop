@@ -490,6 +490,16 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
     m_LastFrame = s_Now;
 
     m_World.SetClock(s_Now);
+
+    // Whatever stops our game (a menu, a photo just taken) stops the partner's too.
+    GamePause::NoteGameTime(p_UpdateEvent.m_GameTimeDelta.m_nTicks, s_Now);
+    if (m_World.IsInScene()) {
+        const std::string s_By = GamePause::StoppedBy();
+        if (s_By != m_StoppedBy) {
+            m_StoppedBy = s_By;
+            CoopLog::Info("pause", s_By.empty() ? "our game runs again" : "our game is stopped by: " + s_By);
+        }
+    }
     const bool s_JustEntered = m_World.UpdateSceneState();
     if (s_JustEntered) m_Tally.Reset();
 

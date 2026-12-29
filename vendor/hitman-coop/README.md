@@ -2,7 +2,8 @@ These files are the sync engine: copies from **HITMAN Co-op by Jordan Rodrigues*
 (https://github.com/JordanRodrigues021/hitman-coop, commit 9e6800e), used under its
 GPL-3.0 licence with additional terms (see LICENSE here).
 
-All are unchanged except `SdkWorld.cpp` and `SdkWorld.h`, changed for CoopFreelancer on 2026-12-28
+All are unchanged except `SdkWorld.cpp` and `SdkWorld.h` (changed for CoopFreelancer on 2026-12-28 and
+2026-12-29) and `GamePause.cpp` and `GamePause.h` (2026-12-29)
 (each place is marked "Changed for CoopFreelancer"):
 
 - The helper entities made for the partner are deleted when a level is cleared, and their templates let
@@ -14,5 +15,9 @@ All are unchanged except `SdkWorld.cpp` and `SdkWorld.h`, changed for CoopFreela
 - A body our 47 throws over an edge is told as put away, a body put in a container a moment after it
   was told as moved is told too, and so is one handled within 4 seconds of going down.
 - Someone about to go down for the partner is first put where they are in the partner's game.
+- The stand-in's template is let go of when another level loads, and its walking helpers are switched off
+  (both kept level files for good, which stops the game when the level goes).
+- Anything that stops our game pauses the partner's, not only menus (a photo just taken).
+- The item in hand: only one within reach of our 47 and moving, not a holstered one left elsewhere.
 
 CoopFreelancer is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.

@@ -1,6 +1,9 @@
 // HITMAN Co-op by Jordan Rodrigues. Official: https://github.com/JordanRodrigues021/hitman-coop
 // Copyright (C) 2026 Jordan Rodrigues. GPL-3.0 with additional terms, see LICENSE: keep this notice and
 // the author credit, and don't publish a changed copy as your own work or under the HITMAN Co-op name.
+//
+// Changed for CoopFreelancer (2026-12-29), not by Jordan Rodrigues: the places marked "Changed for
+// CoopFreelancer". See README.md in this folder.
 
 #include "GamePause.h"
 
@@ -10,6 +13,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 #include "Globals.h"
 #include "Hooks.h"
@@ -38,7 +42,6 @@ namespace {
     // Static strings: the game only frees ones it allocated.
     constexpr char c_Ours[] = "HitmanCoopPartner";
     constexpr char c_Wait[] = "HitmanCoopWait";
-    constexpr char c_Menus[] = "UI_Menus";
 
     uintptr_t Rel(uintptr_t p_Rel32At) {
         int32_t s_Rel;
@@ -116,7 +119,73 @@ bool GamePause::Restart() {
     return true;
 }
 
-void GamePause::Forget() { g_Holding = g_Waiting = false; }
+namespace {
+    // Changed for CoopFreelancer: the game's clock, for a stop that isn't in the list.
+    bool g_ClockRan = false;       // in this level (it stands still while one starts)
+    double g_StoppedSince = -1.0;
+    bool g_ClockStopped = false;
+
+    // The list as the game's own search reads it: begin and end, or (bit 62 of the third word) the
+    // names in place and their count in its low byte. A name is a length and its characters.
+    struct RawName { uint32_t length; uint32_t pad; const char* text; };
+
+    void ForEachRequest(void (*p_Do)(std::string_view, void*), void* p_Context) {
+        const auto* s_Words = static_cast<const uint64_t*>(g_Requests);
+        const bool s_InPlace = (s_Words[2] >> 62) & 1;
+        const auto* s_At = s_InPlace ? static_cast<const RawName*>(g_Requests) : reinterpret_cast<const RawName*>(s_Words[0]);
+        const size_t s_Count = s_InPlace ? static_cast<uint8_t>(s_Words[2]) : (s_Words[1] - s_Words[0]) / sizeof(RawName);
+
+        if (!s_At || s_Count > 64)
+            return;
+
+        for (size_t i = 0; i < s_Count; ++i)
+            if (s_At[i].text)
+                p_Do(std::string_view(s_At[i].text, s_At[i].length & 0x3FFFFFFF), p_Context);
+    }
+
+    bool Ours(std::string_view p_Name) { return p_Name == c_Ours || p_Name == c_Wait; }
+}
+
+void GamePause::NoteGameTime(int64_t p_Ticks, double p_Now) {
+    if (p_Ticks > 0) {
+        g_ClockRan = true;
+        g_StoppedSince = -1.0;
+        g_ClockStopped = false;
+        return;
+    }
+
+    // Standing still for our own hold (and a moment after it): not our player's doing.
+    if (!g_ClockRan || Holding()) {
+        g_StoppedSince = -1.0;
+        g_ClockStopped = false;
+        return;
+    }
+
+    if (g_StoppedSince < 0.0)
+        g_StoppedSince = p_Now;
+
+    g_ClockStopped = p_Now - g_StoppedSince > 0.15;
+}
+
+std::string GamePause::StoppedBy() {
+    std::string s_Out;
+
+    if (Available())
+        ForEachRequest([](std::string_view p_Name, void* p_Out) {
+            if (!Ours(p_Name)) {
+                auto& s_List = *static_cast<std::string*>(p_Out);
+                s_List += (s_List.empty() ? "" : ", ") + std::string(p_Name.empty() ? "(no name)" : p_Name);
+            }
+        }, &s_Out);
+
+    return s_Out.empty() && g_ClockStopped ? "time" : s_Out;
+}
+
+void GamePause::Forget() {
+    g_Holding = g_Waiting = false;
+    g_ClockRan = g_ClockStopped = false;
+    g_StoppedSince = -1.0;
+}
 
 bool GamePause::Holding() { return g_Holding || g_Waiting; }
 
@@ -126,11 +195,15 @@ bool GamePause::Available() {
 }
 
 bool GamePause::MenuOpen() {
+    if (g_ClockStopped)
+        return true;
+
     if (!Available())
         return false;
 
-    const ZString s_Menus = Name(c_Menus, sizeof(c_Menus) - 1);
-    return g_Find(g_Requests, &s_Menus) >= 0;
+    bool s_Any = false;
+    ForEachRequest([](std::string_view p_Name, void* p_Any) { *static_cast<bool*>(p_Any) |= !Ours(p_Name); }, &s_Any);
+    return s_Any;
 }
 
 namespace {

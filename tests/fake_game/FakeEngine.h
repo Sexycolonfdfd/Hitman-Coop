@@ -24,7 +24,7 @@ struct Session {
     void Host(std::unique_ptr<IDatagramSocket> s) { sock = std::move(s); st.state = SessionState::Listening; }
     void Join(std::unique_ptr<IDatagramSocket> s, const Endpoint& e, double) { sock = std::move(s); peer = e; st.state = SessionState::Connecting; }
     void Leave(const std::string&, double) { left = true; } bool Active() const { return !left; } bool Synced() const { return st.synced; } SessionStatus Status() const { return st; }
-    void OnLocalSceneLoaded() {} void OnLocalSceneUnloaded() {} void NotifyBusy(double, int s, uint8_t = 0, const std::string& = {}) { busy = s; } void SetLocalPlayerState(const MsgPlayerState&) {}
+    void OnLocalSceneLoaded() {} void OnLocalSceneUnloaded() {} void NotifyBusy(double, int s, uint8_t = 0, const std::string& = {}) { busy = s; } void SetLocalPlayerState(const MsgPlayerState& s) { told = s; } MsgPlayerState told;
     void SendMissionEvent(const std::string& n, const std::string& j) { if (st.state == SessionState::Connected) out.push_back(n + "|" + j); }
     void ClaimNpc(uint64_t id, double, double = 3, const char* = "") { claims.push_back(id); }
     bool RedirectFor(const SceneDesc&, SceneDesc& o) const { if (redirect.scene.empty()) return false; o = redirect; return true; }
@@ -53,6 +53,6 @@ inline void coop::Session::Tick(double, float) {
     while (!out.empty()) { std::string m = "E" + out.front(); out.pop_front(); sock->SendTo(peer, (const uint8_t*)m.data(), m.size()); }
 }
 namespace CoopLog { inline void SetGameClock(double (*)()) {} inline void Open(const std::string&, const std::string&) {} inline void Info(const char*, const std::string&) {} inline void Error(const char*, const std::string&) {} }
-namespace BlackBox { inline void SetClock(double (*)()) {} } namespace PoseHook { inline void Uninstall() {} } namespace GamePause { inline bool MenuOpen() { return false; } }
+namespace BlackBox { inline void SetClock(double (*)()) {} } namespace PoseHook { inline void Uninstall() {} } namespace GamePause { inline std::string by; inline int64_t ticks = -1; inline bool MenuOpen() { return !by.empty(); } inline std::string StoppedBy() { return by; } inline void NoteGameTime(int64_t t, double) { ticks = t; } }
 namespace CrashGuards { inline int floor = 0; inline bool standIn = false; inline int Install() { return 0; } inline int Count() { return 0; } inline std::string Report() { return ""; } inline void Uninstall() {} inline bool IsStandInKnowledge(const void*) { return standIn; } inline int32_t AlertFloor(const void*) { return floor; } }
 namespace WorldScript { enum ValueKind : int { Value_None, Value_Bool = 2, Value_Other = -1 }; inline ValueKind KindOf(const char*) { return Value_None; } inline void SetShared(bool) {} inline void OnOutputPin(void*, uint32_t, ValueKind, uint32_t, const char*) {} }

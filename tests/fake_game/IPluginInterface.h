@@ -37,7 +37,7 @@ struct ZDynamicObject { std::string json; };
 struct ZLevelManager { enum class EGameState { EGS_Disabled, EGS_PreloadAssets, EGS_WaitingForLoadVideo, EGS_Precaching, EGS_Preparing, EGS_WaitingForPrecache, EGS_LoadSaveGame, EGS_Activating, EGS_ActivatedStart, EGS_Activated, EGS_Playing, EGS_Deactivating }; };
 struct SSceneInitParameters { ZString m_SceneResource; std::vector<ZString> m_aAdditionalBrickResources; ZString m_CodeNameHint; };
 struct ZEntitySceneContext {}; struct ZRuntimeResourceID { static ZRuntimeResourceID FromString(const std::string&) { return {}; } };
-struct SGameUpdateEvent {}; enum class EUpdateMode { eUpdateAlways };
+struct ZGameTime { int64_t m_nTicks = 0; }; struct SGameUpdateEvent { ZGameTime m_GameTimeDelta; }; enum class EUpdateMode { eUpdateAlways };
 template <class C, class F> struct ZMemberDelegate { template <class M> ZMemberDelegate(C*, M) {} };
 struct ZGameLoopManager { template <class D> void RegisterFrameUpdate(const D&, int, EUpdateMode) {} template <class D> void UnregisterFrameUpdate(const D&, int, EUpdateMode) {} };
 struct ZApplicationEngineWin32 { bool m_bSceneLoaded = true; };

@@ -503,6 +503,14 @@ public:
     bool m_StandInWeapon = false;
     mutable double m_HeldCheckAt = 0.0;
     mutable std::string m_HeldItem;
+    // Changed for CoopFreelancer: where each of our items was last seen, and when it last moved.
+    struct ItemSeen {
+        coop::Vec3 at;
+        double movedAt = 0.0;
+    };
+    mutable std::unordered_map<const void*, ItemSeen> m_ItemsSeen;
+    mutable std::string m_HeldTold;
+    mutable int m_HeldTraces = 0;
     mutable std::string m_BackItem; // on our 47's back (see LocalHeldItem)
     std::string m_BackItemSent;
     double m_BackItemSentAt = -100.0;
@@ -608,7 +616,10 @@ private:
     bool m_OutfitUnknownTest = false;
     // Without poses from the partner (an older game build the hook can't attach to), the
     // stand-in walks by the game's AI instead.
-    bool m_PuppetMode = true;
+    // Changed for CoopFreelancer: off. Its helpers' files are the level's, and it kept them for good: the
+    // game stopped itself leaving the level ("0090CE9A930D1626 has non-zero refcount", the patrol
+    // helper, 3.300.1). Without it the stand-in is just placed where the partner is.
+    bool m_PuppetMode = false;
     bool m_PuppetFailed = false;
     double m_PuppetRequestStart = -1.0;
     TResourcePtr<ZTemplateEntityFactory> m_VrAnimatorFactory;
@@ -734,6 +745,7 @@ private:
     ZEntityRef SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, std::unique_ptr<QnFactories>& p_Keep);
     void ReleaseTemplates();
     void CheckReleasedTemplates();
+    void LetGoPartnerTemplate();
     int m_PartnerRig = 0; // 0: skeletons not compared yet, 1: compared (m_BoneMap)
     std::vector<int32_t> m_RigParents; // the stand-in's skeleton
     std::vector<int32_t> m_BoneMap;    // its bone -> the partner's 47 bone (empty: the same)
@@ -801,10 +813,11 @@ private:
     float m_PartnerSpeed = 0.f;
     coop::Vec3 m_PartnerVelocity {};
     PartnerPuppet m_Puppet;
-    // Held for the whole game, so the template stays loaded and is only requested once.
+    // Kept while the level lasts, asked for once a level (changed for CoopFreelancer: see LetGoPartnerTemplate).
     // (ZResourcePtr has no safe copy-assignment, so it is never reassigned.)
     TResourcePtr<ZTemplateEntityFactory> m_PartnerTemplate;
     bool m_PartnerTemplateRequested = false;
+    uint64_t m_PartnerTemplateId = 0;
     double m_PartnerTemplateRequestTime = 0.0;
     bool m_HasPartnerOutfit = false;
     double m_PartnerOutfitWaitStart = -1.0;

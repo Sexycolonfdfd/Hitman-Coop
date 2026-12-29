@@ -71,6 +71,8 @@ int main() {
     ZKnowledge k; int got = -1; Hooks::ZKnowledge_SetGameTension->orig = [&](ZKnowledge*, EGameTension t) { got = (int)t; };
     auto T = [&](EGameTension t) { return Hooks::ZKnowledge_SetGameTension->Fire(&b.mod, &k, t); };
     CHECK(!T(EGameTension::EGT_Searching)); CrashGuards::floor = 3; CHECK(T(EGameTension::EGT_Ambient) && got == 3); CrashGuards::floor = 0; CrashGuards::standIn = true; CHECK(T(EGameTension::EGT_Searching) && got == 1); CHECK(!T(EGameTension::EGT_Undefined)); CrashGuards::standIn = false;
+    // Anything that stops our game (a photo, not only a menu) is told, and the clock is watched
+    b.mod.OnFrameUpdate({ { 7 } }); CHECK(GamePause::ticks == 7); CHECK(b.mod.m_Session->told.menu == 0); GamePause::by = "Photo"; run(.05); CHECK(b.mod.m_StoppedBy == "Photo" && b.mod.m_Session->told.menu > 0); GamePause::by.clear(); run(.05); CHECK(b.mod.m_StoppedBy.empty() && b.mod.m_Session->told.menu == 0);
     b.mod.m_PauseTogether = false; run(.05); CHECK(!b.mod.m_World.pause);
 
     a.Server("https://config.hitman.io"); CHECK(!a.mod.m_Session );     // official servers: unlinks at once

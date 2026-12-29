@@ -166,8 +166,31 @@ void SdkWorld::CheckReleasedTemplates() {
         m_Trace("scene: templates let go of, holders now:" + s_Counts);
 }
 
+// Changed for CoopFreelancer: the stand-in's template was kept for good too, and would stop the game the
+// same way wherever its file belongs to the level. Only our count on it is taken back, not the file
+// taken out: the game does that itself if the file goes with the level, and if not nothing changes.
+void SdkWorld::LetGoPartnerTemplate() {
+    const int s_Index = m_PartnerTemplate.m_nResourceIndex.val;
+    m_PartnerTemplate.m_nResourceIndex.val = -1;
+    m_PartnerTemplateRequested = false;
+
+    if (s_Index < 0)
+        return;
+
+    auto& s_Info = (*Globals::ResourceContainer)->m_resources[s_Index];
+
+    if (s_Info.rid.GetID() != m_PartnerTemplateId || s_Info.refCount <= 0)
+        return;
+
+    const long s_Left = InterlockedDecrement(&s_Info.refCount);
+
+    if (m_Trace)
+        m_Trace("scene: partner template let go of, holders now: " + std::to_string(s_Left) + ", package " + std::to_string(s_Info.packageId));
+}
+
 void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
     CheckReleasedTemplates();
+    LetGoPartnerTemplate();
     m_Scene = p_Scene;
     m_SceneLoading = IsMissionScene(p_Scene.scene);
     m_InScene = false;
@@ -283,6 +306,9 @@ void SdkWorld::OnSceneCleared() {
     // The scene owns the copies the stand-in carries and frees them with the stand-in (the slots
     // were reset above, keeping only what the partner holds: asked for again in the next mission).
     m_HeldItem.clear();
+    m_ItemsSeen.clear();
+    m_HeldTold.clear();
+    m_HeldTraces = 0;
     m_Doors.clear();
     m_DoorsFound = false;
     m_DoorsSearchAt = 0.0;
@@ -860,6 +886,7 @@ ZTemplateEntityFactory* SdkWorld::PartnerTemplate(bool& p_Failed) {
         m_PartnerTemplateRequested = true;
         m_PartnerTemplateRequestTime = m_Now;
         Globals::ResourceManager->LoadResource(m_PartnerTemplate, s_TemplateId);
+        m_PartnerTemplateId = ZRuntimeResourceID(s_TemplateId).GetID();
     }
 
     if (m_PartnerTemplate.m_nResourceIndex.val < 0) {
@@ -5354,6 +5381,15 @@ std::string SdkWorld::LocalHeldItem() const {
         return m_HeldItem;
 
     m_HeldCheckAt = m_Now + 0.25;
+
+    // Changed for CoopFreelancer: nothing moves while the game is stopped, so nothing is told apart.
+    if (m_InScene && (GamePause::MenuOpen() || GamePause::Holding())) {
+        for (auto& [s_Item, s_Seen] : m_ItemsSeen)
+            s_Seen.movedAt = m_Now;
+
+        return m_HeldItem;
+    }
+
     m_HeldItem.clear();
     m_BackItem.clear();
     coop::Transform s_Local;
@@ -5367,7 +5403,11 @@ std::string SdkWorld::LocalHeldItem() const {
         return m_HeldItem;
 
     // Every drawn item of ours (placed or not, whatever its id): one on the back, one in hand.
+    // Changed for CoopFreelancer: only within reach, and one that moves (as a hand does) before one
+    // that doesn't. A holstered gun is still "drawn", left lying where it was put away: far off and "in
+    // front", it was taken for the one in hand for good, and nothing else ever was.
     float s_BestHand = 1e9f;
+    std::string s_Owned;
 
     ForEachItem([&](uint64_t, ZHM5Item* p_Item, const ZEntityRef& p_Ref) {
         if (!s_Owner.Has(p_Item->m_pOwner) || !p_Item->m_pItemConfigDescriptor || !ItemDrawn(p_Item))
@@ -5384,6 +5424,28 @@ std::string SdkWorld::LocalHeldItem() const {
         if (s_Repo.empty())
             return;
 
+        const coop::Vec3 s_World = ToTransform(s_Spatial->GetObjectToWorldMatrix()).pos;
+        const auto [s_SeenIt, s_New] = m_ItemsSeen.try_emplace(p_Ref.m_pObj, ItemSeen { s_World, m_Now });
+
+        if (!s_New && coop::Distance(s_World, s_SeenIt->second.at) > 0.0005f)
+            s_SeenIt->second.movedAt = m_Now;
+
+        s_SeenIt->second.at = s_World;
+        const bool s_Still = m_Now - s_SeenIt->second.movedAt > 1.0;
+        const bool s_Near = std::fabs(s_At.x) < 1.2f && std::fabs(s_At.y) < 1.2f && s_At.z > -0.4f && s_At.z < 2.4f;
+        const bool s_Shown = !p_Item->m_rItemVisible.m_entityRef || p_Item->m_rItemVisible.m_entityRef.GetProperty<bool>("m_bValue").Get();
+
+        if (m_HeldTraces < 40) {
+            char s_Line[220];
+            std::snprintf(s_Line, sizeof(s_Line), " | %s %s at %.2f %.2f %.2f%s%s", p_Item->m_pItemConfigDescriptor->m_sTitle.c_str(), s_Repo.substr(0, 8).c_str(),
+                s_At.x, s_At.y, s_At.z, s_Still ? " still" : "", s_Shown ? "" : " switched off");
+            s_Owned += s_Line;
+        }
+
+        // Still for seconds on end: not in a hand (47 breathes, so his hands never quite are).
+        if (!s_Near || m_Now - s_SeenIt->second.movedAt > 3.0)
+            return;
+
         if (OnBack(s_At)) {
             if (m_BackItem.empty())
                 m_BackItem = s_Repo;
@@ -5392,13 +5454,20 @@ std::string SdkWorld::LocalHeldItem() const {
         }
 
         // Two in hand (a rare frame mid-swap): the one furthest out in front.
-        const float s_Score = s_At.y;
+        const float s_Score = s_At.y + (s_Still ? 100.f : 0.f) + (s_Shown ? 0.f : 10.f);
 
         if (s_Score < s_BestHand) {
             s_BestHand = s_Score;
             m_HeldItem = s_Repo;
         }
     }, true);
+
+    // For the log, when it changes: every drawn item of ours, and the one taken for held.
+    if (m_Trace && m_HeldTraces < 40 && m_HeldItem != m_HeldTold) {
+        m_HeldTold = m_HeldItem;
+        ++m_HeldTraces;
+        m_Trace("in our hand: " + (m_HeldItem.empty() ? std::string("nothing") : m_HeldItem) + (s_Owned.empty() ? " | nothing drawn" : s_Owned));
+    }
 
     // Drawn on the back and nothing else: on the back it is.
     return m_HeldItem;
