@@ -461,7 +461,17 @@ public:
         std::string failedFor;
         int attach = 0; // EAttachLocation
         bool weapon = false;
+        bool hidden = false; // changed for CoopFreelancer: put away by the partner, kept there out of sight
     };
+    // Changed for CoopFreelancer: items the mod made and has no more use for. Not destroyed while the level
+    // runs: the game's search for what our 47 can interact with still held one, and called it a frame
+    // later (+0x35f0fc, 3.300.1, a camera taken from the stand-in's hand). Hidden, they go with the level.
+    struct ParkedItem {
+        TEntityRef<IItem> item;
+        double at = 0.0;
+    };
+    std::deque<ParkedItem> m_Parked;
+    void ParkItem(const ZEntityRef& p_Item);
     StandInSlot m_HandSlot;
     StandInSlot m_BackSlot { .attach = 3 }; // eALBack
     // Where each puppet was last put (see SetNpcTransform), for the pose hook's world pins.
