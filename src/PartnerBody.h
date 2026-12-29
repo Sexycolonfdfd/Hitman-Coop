@@ -13,11 +13,12 @@
 #include "coop/Interpolation.h"
 #include "coop/Math.h"
 
+#include <Glacier/ZEntity.h> // EntityFactory.h needs these three first
+#include <Glacier/ZObject.h>
+#include <Glacier/ZResource.h>
 #include <Glacier/EntityFactory.h>
 #include <Glacier/Enums.h>
-#include <Glacier/ZEntity.h>
 #include <Glacier/ZMath.h>
-#include <Glacier/ZResource.h>
 
 #include "CoopCore.h"
 #include "PartnerPuppet.h"
