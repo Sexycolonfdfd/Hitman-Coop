@@ -21,6 +21,7 @@
 #include "PartnerPuppet.h"
 #include "PoseHook.h"
 #include "WorldScript.h"
+#include <atomic>
 
 #include "Glacier/EntityFactory.h"
 #include "Glacier/Enums.h"
@@ -288,6 +289,13 @@ public:
     void AddPartnerGuards() { GuardPartnerAi(true); }
     void SetGuardOnSpawn(bool p_On) { m_GuardOnSpawn = p_On; }
     // Test: the stand-in wears 47's own suit when the partner does (crashed before the AI guards).
+    // Changed for CoopFreelancer. The level is each player's own (the safehouse): the partner is only seen
+    // walking in it. No items, doors, scripts or events go either way.
+    void SetOnlyPeople(bool p_On) { m_OnlyPeople = p_On; WorldScript::SetShared(!p_On); }
+    bool OnlyPeople() const { return m_OnlyPeople; }
+    // Changed for CoopFreelancer: the game is deleting the root of the level being cleared.
+    bool IsClearedRoot(const ZEntityRef& p_Entity) const;
+    void OnRootDeleting();
     void SetHeroSuitStandIn(bool p_On) { m_HeroSuitStandIn = p_On; }
     bool m_HeroSuitStandIn = false;
     // Test: the nearest item as if the partner took it (true), or put it back (false).
@@ -428,7 +436,10 @@ public:
     void AgreeBody(uint64_t p_Id, ZActor* p_Actor);
     std::string BodyTest(const std::string& p_Arg);
     // Team events the world wants sent to the partner (name, text), taken each frame while synced.
-    std::vector<std::pair<std::string, std::string>> TakeOutgoingEvents() { return std::exchange(m_OutgoingEvents, {}); }
+    std::vector<std::pair<std::string, std::string>> TakeOutgoingEvents() {
+        auto s_Events = std::exchange(m_OutgoingEvents, {});
+        return m_OnlyPeople ? decltype(s_Events) {} : std::move(s_Events); // changed for CoopFreelancer
+    }
     // A body's outfit changed in the partner's game (47 took its clothes): "id repositoryId charset
     // variation nude". Kept and tried again for a while when that body isn't down here yet.
     void ApplyPeerBodyOutfit(const std::string& p_Text);
@@ -758,10 +769,11 @@ private:
     void ReleaseTemplates();
     void CheckReleasedTemplates();
     void LetGoPartnerTemplate();
-    // The last level's stand-in, deleted before the next one loads (see DeleteOldStandIns).
+    // A cleared level's stand-in, deleted together with that level (see OnRootDeleting).
     // (More than one after restarts: each leaves its own behind.)
     std::vector<std::pair<ZEntityRef, void*>> m_OldStandIns;
-    void DeleteOldStandIns();
+    std::atomic<const void*> m_ClearedRoot { nullptr };
+    bool m_OnlyPeople = false;
     int m_PartnerRig = 0; // 0: skeletons not compared yet, 1: compared (m_BoneMap)
     std::vector<int32_t> m_RigParents; // the stand-in's skeleton
     std::vector<int32_t> m_BoneMap;    // its bone -> the partner's 47 bone (empty: the same)

@@ -181,11 +181,19 @@ namespace {
 
 // Changed for CoopFreelancer. The scene does not own the stand-in: clearing a level deletes its bricks and
 // its root, and an entity made from outside only has that root for its place (3.300.1, read in the game's
-// code). It was switched off with the level, came along, and was switched on again in the next one, after
-// the files it was made from had gone. Deleted here: after the level's clearing has taken it out of the
-// AI's groups and lists (deleting it before that left the game holding it), and before the next level.
-// A restart doesn't load a level: there it stays as it was, see CrashGuards.
-void SdkWorld::DeleteOldStandIns() {
+// code). Left alone it came along into the next level and was started there, after the files it was made
+// from had gone. Deleted a few seconds later, as the next level loaded, its physics body was still on the
+// game's list, which is emptied during that load (crash at +0x38ba4 from +0x1112b3d). So it is deleted in
+// the one step where the game deletes its own people: called as the game is about to delete the root of the
+// level being cleared, when everything in it has been switched off. A restart keeps the root, and the
+// stand-in with it (see CrashGuards), until the level is really left.
+bool SdkWorld::IsClearedRoot(const ZEntityRef& p_Entity) const {
+    const void* s_Root = m_ClearedRoot.load(std::memory_order_acquire);
+    return s_Root && p_Entity.m_pObj == s_Root;
+}
+
+void SdkWorld::OnRootDeleting() {
+    m_ClearedRoot.store(nullptr, std::memory_order_release); // once a level
     const auto s_Old = std::move(m_OldStandIns);
     m_OldStandIns.clear();
 
@@ -197,7 +205,7 @@ void SdkWorld::DeleteOldStandIns() {
             CrashGuards::ForgetActor(s_Actor);
 
         if (m_Trace)
-            m_Trace(s_Done ? "scene: the last level's stand-in deleted" : "scene: the game faulted deleting the last level's stand-in");
+            m_Trace(s_Done ? "scene: stand-in deleted together with the level" : "scene: the game faulted deleting the stand-in with the level");
     }
 }
 
@@ -228,8 +236,14 @@ void SdkWorld::LetGoPartnerTemplate() {
 
 void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
     CheckReleasedTemplates();
-    DeleteOldStandIns();
-    LetGoPartnerTemplate();
+    m_ClearedRoot.store(nullptr, std::memory_order_release);
+
+    // Never deleted this late (see OnRootDeleting). While one is still there, so is what it was made from.
+    if (m_OldStandIns.empty())
+        LetGoPartnerTemplate();
+    else if (m_Trace)
+        m_Trace("scene: " + std::to_string(m_OldStandIns.size()) + " stand-in(s) still there, the level's root was not deleted");
+
     m_Scene = p_Scene;
     m_SceneLoading = IsMissionScene(p_Scene.scene);
     m_InScene = false;
@@ -239,7 +253,7 @@ void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
 
 void SdkWorld::OnSceneCleared() {
     // The stand-in isn't deleted here: that left the game holding a freed actor (crash at +0x60a58c on
-    // Restart Mission, 3.280.0); see CrashGuards, and DeleteOldStandIns for when it is (changed for
+    // Restart Mission, 3.280.0); see CrashGuards, and OnRootDeleting for when it is (changed for
     // CoopFreelancer).
     // The "unseen" modifier is switched off (that ends its frame update, which otherwise ran on
     // against the torn-down actor: crash at +0x322f55 after a restart, 3.280.0) and let go of its
@@ -303,6 +317,10 @@ void SdkWorld::OnSceneCleared() {
 
     if (m_Partner)
         m_OldStandIns.emplace_back(m_Partner, m_PartnerActor);
+
+    // Changed for CoopFreelancer: how OnRootDeleting knows the moment.
+    const auto* s_Context = Globals::Hitman5Module->m_pEntitySceneContext;
+    m_ClearedRoot.store(s_Context ? s_Context->m_pScene.m_entityRef.m_pObj : nullptr, std::memory_order_release);
 
     m_Partner = {};
     m_PartnerAi = {};
@@ -1097,7 +1115,7 @@ SdkWorld::Spawn SdkWorld::SpawnPartner(const coop::Transform& p_Xf) {
     // An NPC in one of 47's suits crashes the game when it sees a kill: rather no stand-in yet
     // (a scene without NPCs, like an intro) than that. StandInOutfit looks again next frame.
     if (const auto* s_Kit = FindOutfitKit(s_Wear.repositoryId); s_Kit && s_Kit->m_pInterfaceRef &&
-        s_Kit->m_pInterfaceRef->m_bIsHitmanSuit && !m_HeroSuitStandIn)
+        s_Kit->m_pInterfaceRef->m_bIsHitmanSuit && !m_HeroSuitStandIn && !m_OnlyPeople)
         return WaitFor("an NPC outfit to dress the stand-in in (your partner wears one of 47's suits)");
 
     bool s_TemplateFailed = false;
@@ -2887,7 +2905,7 @@ const TEntityRef<ZGlobalOutfitKit>* SdkWorld::FindOutfitKit(const std::string& p
 coop::OutfitDesc SdkWorld::StandInOutfit(const coop::OutfitDesc& p_Wanted) {
     const auto* s_Wanted = FindOutfitKit(p_Wanted.repositoryId);
 
-    if (s_Wanted && s_Wanted->m_pInterfaceRef && (!s_Wanted->m_pInterfaceRef->m_bIsHitmanSuit || m_HeroSuitStandIn))
+    if (s_Wanted && s_Wanted->m_pInterfaceRef && (!s_Wanted->m_pInterfaceRef->m_bIsHitmanSuit || m_HeroSuitStandIn || m_OnlyPeople))
         return p_Wanted;
 
     // Looked for at most once a second while there is none: a mission that starts with no NPC in it
@@ -2993,7 +3011,7 @@ void SdkWorld::ApplyPartnerOutfit() {
     }
 
     // Never one of 47's suits (see StandInOutfit): keep what it wears.
-    if (s_Kit->m_bIsHitmanSuit && !m_HeroSuitStandIn) {
+    if (s_Kit->m_bIsHitmanSuit && !m_HeroSuitStandIn && !m_OnlyPeople) {
         if (m_Trace)
             m_Trace("partner: no NPC outfit to stand in for 47's suit here, keeping the current one");
 
@@ -3793,7 +3811,7 @@ ZHM5Item* SdkWorld::FindItem(uint64_t p_Id, ZEntityRef& p_Ref) const {
 }
 
 void SdkWorld::CollectItemChanges(std::vector<coop::ItemChange>& p_Out) {
-    if (!m_InScene || m_Now < m_NextItemScan)
+    if (!m_InScene || m_OnlyPeople || m_Now < m_NextItemScan)
         return;
 
     m_NextItemScan = m_Now + 0.1;
@@ -3981,7 +3999,7 @@ void SdkWorld::ResetItems() {
 }
 
 void SdkWorld::ApplyPeerItem(const coop::ItemChange& p_Change) {
-    if (!m_InScene)
+    if (!m_InScene || m_OnlyPeople)
         return;
 
     if (p_Change.flags & coop::ItemFlag_Door) {
@@ -4079,7 +4097,7 @@ void SdkWorld::HoldPinnedItems() {
 }
 
 void SdkWorld::ApplyPeerItemSpawn(const std::string& p_Text) {
-    if (!m_InScene)
+    if (!m_InScene || m_OnlyPeople)
         return;
 
     std::istringstream s_In(p_Text);
@@ -5779,7 +5797,7 @@ void SdkWorld::DropStandInItem(StandInSlot& p_Slot) {
 }
 
 void SdkWorld::UpdateStandInItem() {
-    if (!m_InScene || !m_PartnerActor || !m_PartnerActor->m_pInventoryHandler || !Globals::WorldInventory)
+    if (!m_InScene || m_OnlyPeople || !m_PartnerActor || !m_PartnerActor->m_pInventoryHandler || !Globals::WorldInventory)
         return;
 
     UpdateStandInSlot(m_HandSlot, "hand");
@@ -6528,6 +6546,9 @@ void SdkWorld::OnPeerMissionEvent(const std::string& p_Name, const std::string& 
     };
 
     if (m_EventHook && m_EventHook(p_Name, p_Json))
+        return;
+
+    if (m_OnlyPeople) // changed for CoopFreelancer: see SetOnlyPeople
         return;
 
     if (p_Name == "Coop_Aware") {

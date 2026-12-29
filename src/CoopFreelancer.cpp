@@ -113,6 +113,7 @@ void CoopFreelancer::Init() {
     Hooks::ZEvergreenCampaignManager_OnGenerate->AddDetour(this, &CoopFreelancer::OnGenerateCampaign);
     Hooks::ZEntitySceneContext_LoadScene->AddDetour(this, &CoopFreelancer::OnLoadScene);
     Hooks::ZEntitySceneContext_ClearScene->AddDetour(this, &CoopFreelancer::OnClearScene);
+    Hooks::ZEntityManager_DeleteEntity->AddDetour(this, &CoopFreelancer::OnDeleteEntity);
     Hooks::SignalOutputPin->AddDetour(this, &CoopFreelancer::OnSignalOutputPin);
     Hooks::ZActor_YouGotHit->AddDetour(this, &CoopFreelancer::OnActorHit);
     Hooks::ZHM5ItemWeapon_FireProjectiles->AddDetour(this, &CoopFreelancer::OnFireProjectiles);
@@ -292,8 +293,11 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, bool, OnLoadScene, ZEntitySceneContext* th,
         m_BusyToldAt = Now();
     }
 
-    // The safehouse is passed on as if it were a menu, so nothing in it is shared.
-    if (s_Safehouse) s_Scene = { "assembly:/_pro/scenes/frontend/safehouse.entity", {}, "" };
+    // Each player's safehouse is their own. It is passed on as if it were a menu, so nothing in it is
+    // shared; or, when the player asks for it, as a level where the partner is only seen walking around.
+    const bool s_Together = s_Safehouse && m_SafehouseTogether;
+    m_World.SetOnlyPeople(s_Together);
+    if (s_Safehouse) s_Scene = { s_Together ? "assembly:/_pro/scenes/missions/snug/together.entity" : "assembly:/_pro/scenes/frontend/safehouse.entity", {}, "" };
     m_World.OnSceneLoading(s_Scene);
     return HookResult<bool>(HookAction::Continue());
 }
@@ -306,7 +310,17 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th
         m_BusyTold = true;
         m_BusyToldAt = Now();
     }
+    CoopLog::Info("scene", p_FullyUnload ? "clearing the level (1)" : "clearing the level (0)");
     m_World.OnSceneCleared();
+    return HookResult<void>(HookAction::Continue());
+}
+
+// Every entity deleted one by one, on any thread: only the root of the level being cleared matters.
+DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnDeleteEntity, ZEntityManager* th, const ZEntityRef& p_Entity, const SExternalReferences& p_Refs) {
+    if (m_World.IsClearedRoot(p_Entity)) {
+        Lock s_Lock(m_Mutex);
+        m_World.OnRootDeleting();
+    }
     return HookResult<void>(HookAction::Continue());
 }
 
@@ -508,7 +522,7 @@ void CoopFreelancer::OnFrameUpdate(const SGameUpdateEvent& p_UpdateEvent) {
         return;
     }
 
-    m_World.SetPauseTogether(m_PauseTogether);
+    m_World.SetPauseTogether(m_PauseTogether && !m_World.OnlyPeople()); // the safehouse is full of menus
 
     if (m_Session) {
         if (s_JustEntered) m_Session->OnLocalSceneLoaded();
@@ -578,13 +592,14 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
         m_Port = static_cast<int>(GetSettingInt("coop", "port", 47047));
         m_PauseTogether = GetSettingBool("coop", "pause_together", true);
         m_IgnorePartnerKills = GetSettingBool("coop", "ignore_partner_kills", false);
+        m_SafehouseTogether = GetSettingBool("coop", "safehouse_together", false);
         m_MyAddress = coop::LocalLanAddress();
         m_MyTailscale = coop::LocalTailscaleAddress();
     }
 
     std::vector<SdkWorld::Toast> s_Show;
     for (const auto& s_Toast : m_World.CopyToasts()) if (Now() - s_Toast.time < 6.0) s_Show.push_back(s_Toast);
-    const bool s_Held = m_Session && m_PauseTogether && m_Status.synced && m_Status.peerPaused;
+    const bool s_Held = m_Session && m_PauseTogether && !m_World.OnlyPeople() && m_Status.synced && m_Status.peerPaused;
     if (!s_Show.empty() || s_Held) {
         ImGui::SetNextWindowPos(ImVec2(24.f, 24.f));
         ImGui::SetNextWindowBgAlpha(0.6f);
@@ -637,14 +652,17 @@ void CoopFreelancer::OnDrawUI(bool p_HasFocus) {
                 if (m_Status.synced) ImGui::Text("Same level: yes. People shared: %d", static_cast<int>(m_Status.npcsTracked));
                 else ImGui::TextWrapped("Same level: not yet. The host should go in first.");
                 ImGui::Separator();
-                bool s_Pause = m_PauseTogether, s_Ignore = m_IgnorePartnerKills;
+                bool s_Pause = m_PauseTogether, s_Ignore = m_IgnorePartnerKills, s_Together = m_SafehouseTogether;
                 bool s_Changed = ImGui::Checkbox("Pause together", &s_Pause);
                 s_Changed |= ImGui::Checkbox("Don't count partner's kills against me (experimental)", &s_Ignore);
+                s_Changed |= ImGui::Checkbox("See each other in the safehouse (test, both tick it)", &s_Together);
                 if (s_Changed) {
                     m_PauseTogether = s_Pause;
                     m_IgnorePartnerKills = s_Ignore;
+                    m_SafehouseTogether = s_Together; // from the next time the safehouse loads
                     SetSettingBool("coop", "pause_together", s_Pause);
                     SetSettingBool("coop", "ignore_partner_kills", s_Ignore);
+                    SetSettingBool("coop", "safehouse_together", s_Together);
                 }
                 if (ImGui::Button("Call partner")) m_Session->SendMissionEvent("Cofl_Call", "");
                 ImGui::SameLine();

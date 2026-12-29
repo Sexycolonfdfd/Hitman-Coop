@@ -36,6 +36,7 @@ struct SdkWorld {
     enum class ToastKind { Info, Partner, Chat, Warning }; struct Toast { std::string text; double time; };
     std::function<bool(const std::string&, const std::string&)> m_EventHook; std::vector<Toast> toasts; std::vector<std::string> engineEvents; coop::SceneDesc scene; bool in = false, pause = true, partnerKill = false, isPartner = false; int cleared = 0, noted = 0; double now = 0; std::vector<uint64_t> named;
     bool sounds = true; void SetSounds(bool p) { sounds = p; } void SetTrace(std::function<void(const std::string&)>) {} void NotifyAs(ToastKind, const std::string& t) { toasts.push_back({ t, now }); } void Notify(const std::string& t) { NotifyAs(ToastKind::Info, t); } std::vector<Toast> CopyToasts() const { return toasts; }
+    bool onlyPeople = false; void SetOnlyPeople(bool p) { onlyPeople = p; } bool OnlyPeople() const { return onlyPeople; } void* root = nullptr; int rootGone = 0; bool IsClearedRoot(const ZEntityRef& e) const { return root && e.m_pObj == root; } void OnRootDeleting() { root = nullptr; ++rootGone; }
     static bool IsMissionScene(const std::string& s) { return s.find("frontend") == std::string::npos; }
     void OnSceneLoading(const coop::SceneDesc& s) { scene = s; entered = IsMissionScene(s.scene); in = false; } bool entered = false; bool UpdateSceneState() { if (entered && !in) { in = true; return true; } return false; }
     void OnSceneCleared() { ++cleared; in = entered = false; } bool IsInScene() const { return in; } coop::SceneDesc CurrentScene() const { return scene; }

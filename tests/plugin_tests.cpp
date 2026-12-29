@@ -75,6 +75,19 @@ int main() {
     b.mod.OnFrameUpdate({ { 7 } }); CHECK(GamePause::ticks == 7); CHECK(b.mod.m_Session->told.menu == 0); GamePause::by = "Photo"; run(.05); CHECK(b.mod.m_StoppedBy == "Photo" && b.mod.m_Session->told.menu > 0); GamePause::by.clear(); run(.05); CHECK(b.mod.m_StoppedBy.empty() && b.mod.m_Session->told.menu == 0);
     b.mod.m_PauseTogether = false; run(.05); CHECK(!b.mod.m_World.pause);
 
+    // The level's root being deleted: once, and only for the root
+    { int x = 0, y = 0; ZEntityManager em; SExternalReferences refs; auto& w = b.mod.m_World; w.root = &x; ZEntityRef other { &y }, root { &x };
+      CHECK(!Hooks::ZEntityManager_DeleteEntity->Fire(&b.mod, &em, other, refs) && w.rootGone == 0);
+      CHECK(!Hooks::ZEntityManager_DeleteEntity->Fire(&b.mod, &em, root, refs) && w.rootGone == 1);
+      Hooks::ZEntityManager_DeleteEntity->Fire(&b.mod, &em, root, refs); CHECK(w.rootGone == 1); }
+    // The safehouse together, only when asked for: people only, no pausing for each other, our own level loaded
+    b.mod.m_PauseTogether = true; run(.05); CHECK(b.mod.m_World.pause && !b.mod.m_World.onlyPeople);
+    b.mod.m_SafehouseTogether = true; p = b.Load("assembly:/_pro/scenes/missions/snug/mine", { ZString("night") });
+    CHECK(p.m_SceneResource.s == "assembly:/_pro/scenes/missions/snug/mine" && p.m_aAdditionalBrickResources.size() == 1);
+    run(.1); CHECK(b.mod.m_World.in && b.mod.m_World.onlyPeople && !b.mod.m_World.pause && b.mod.m_World.scene.bricks.empty());
+    b.mod.m_Session->redirect = {}; b.Load("assembly:/x/miami/mine"); run(.1); CHECK(b.mod.m_World.in && !b.mod.m_World.onlyPeople && b.mod.m_World.pause);
+    b.mod.m_SafehouseTogether = false; b.Load("assembly:/_pro/scenes/missions/snug/mine"); run(.1); CHECK(!b.mod.m_World.in && !b.mod.m_World.onlyPeople);
+
     a.Server("https://config.hitman.io"); CHECK(!a.mod.m_Session );     // official servers: unlinks at once
     std::printf("%d checks, %d failed\n", g_Count, g_Fail); return g_Fail != 0;
 }

@@ -36,7 +36,7 @@ enum class EGameTension { EGT_Undefined, EGT_Ambient, EGT_Agitated, EGT_Searchin
 struct ZDynamicObject { std::string json; };
 struct ZLevelManager { enum class EGameState { EGS_Disabled, EGS_PreloadAssets, EGS_WaitingForLoadVideo, EGS_Precaching, EGS_Preparing, EGS_WaitingForPrecache, EGS_LoadSaveGame, EGS_Activating, EGS_ActivatedStart, EGS_Activated, EGS_Playing, EGS_Deactivating }; };
 struct SSceneInitParameters { ZString m_SceneResource; std::vector<ZString> m_aAdditionalBrickResources; ZString m_CodeNameHint; };
-struct ZEntitySceneContext {}; struct ZRuntimeResourceID { static ZRuntimeResourceID FromString(const std::string&) { return {}; } };
+struct ZEntitySceneContext {}; struct ZEntityManager {}; struct SExternalReferences {}; struct ZRuntimeResourceID { static ZRuntimeResourceID FromString(const std::string&) { return {}; } };
 struct ZGameTime { int64_t m_nTicks = 0; }; struct SGameUpdateEvent { ZGameTime m_GameTimeDelta; }; enum class EUpdateMode { eUpdateAlways };
 template <class C, class F> struct ZMemberDelegate { template <class M> ZMemberDelegate(C*, M) {} };
 struct ZGameLoopManager { template <class D> void RegisterFrameUpdate(const D&, int, EUpdateMode) {} template <class D> void UnregisterFrameUpdate(const D&, int, EUpdateMode) {} };
@@ -44,7 +44,7 @@ struct ZApplicationEngineWin32 { bool m_bSceneLoaded = true; };
 struct Globals { static inline ZApplicationEngineWin32* app = new ZApplicationEngineWin32; static inline ZApplicationEngineWin32** ApplicationEngineWin32 = &app; static inline ZGameLoopManager* GameLoopManager = new ZGameLoopManager; };
 #define H(N, ...) static inline auto* N = new Hook<__VA_ARGS__>
 struct Hooks { H(ZOnlineVersionConfig_GetConfigHost, ZString*(ZOnlineVersionConfig*, ZString*)); H(ZEvergreenCampaignManager_OnGenerate, ZEvergreenCampaignManager*(ZEvergreenCampaignManager*)); H(ZEntitySceneContext_LoadScene, bool(ZEntitySceneContext*, SSceneInitParameters&));
-  H(ZEntitySceneContext_ClearScene, void(ZEntitySceneContext*, bool)); H(SignalOutputPin, bool(ZEntityRef, uint32_t, const ZObjectRef&)); H(ZActor_YouGotHit, bool(IBaseCharacter*, const SHitInfo&)); H(ZHM5ItemWeapon_FireProjectiles, bool(ZHM5ItemWeapon*, bool));
+  H(ZEntitySceneContext_ClearScene, void(ZEntitySceneContext*, bool)); H(ZEntityManager_DeleteEntity, void(ZEntityManager*, const ZEntityRef&, const SExternalReferences&)); H(SignalOutputPin, bool(ZEntityRef, uint32_t, const ZObjectRef&)); H(ZActor_YouGotHit, bool(IBaseCharacter*, const SHitInfo&)); H(ZHM5ItemWeapon_FireProjectiles, bool(ZHM5ItemWeapon*, bool));
   H(ZActor_SetOutfit, void(ZActor*, TEntityRef<ZGlobalOutfitKit>, int32_t, int32_t, bool)); H(ZKnowledge_SetGameTension, void(ZKnowledge*, EGameTension)); H(ZAchievementManagerSimple_OnEventSent, void(ZAchievementManagerSimple*, uint32_t, const ZDynamicObject&));
   H(ZLevelManager_SetGameState, void(ZLevelManager*, ZLevelManager::EGameState)); H(ZGameUIManagerEntity_TryOpenMenu, bool(ZGameUIManagerEntity*, EGameUIMenu, bool)); };
 #undef H

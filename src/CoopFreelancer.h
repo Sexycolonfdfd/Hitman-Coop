@@ -44,6 +44,7 @@ private:
     // What the engine needs to hear from the game
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnLoadScene, ZEntitySceneContext* th, SSceneInitParameters& p_Parameters);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnClearScene, ZEntitySceneContext* th, bool p_FullyUnload);
+    DECLARE_PLUGIN_DETOUR(CoopFreelancer, void, OnDeleteEntity, ZEntityManager* th, const ZEntityRef& p_Entity, const SExternalReferences& p_Refs);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnSignalOutputPin, ZEntityRef p_Entity, uint32_t p_PinId, const ZObjectRef& p_Data);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnActorHit, IBaseCharacter* th, const SHitInfo& p_Hit);
     DECLARE_PLUGIN_DETOUR(CoopFreelancer, bool, OnFireProjectiles, ZHM5ItemWeapon* th, bool p_MayStartSound);
@@ -99,6 +100,7 @@ private:
 
     std::atomic<bool> m_PauseTogether { true };
     std::atomic<bool> m_IgnorePartnerKills { false };
+    std::atomic<bool> m_SafehouseTogether { false };
 
     bool m_ShowWindow = false;
     bool m_SettingsLoaded = false;
