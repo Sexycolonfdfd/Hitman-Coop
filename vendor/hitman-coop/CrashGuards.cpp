@@ -1,6 +1,9 @@
 // HITMAN Co-op by Jordan Rodrigues. Official: https://github.com/JordanRodrigues021/hitman-coop
 // Copyright (C) 2026 Jordan Rodrigues. GPL-3.0 with additional terms, see LICENSE: keep this notice and
 // the author credit, and don't publish a changed copy as your own work or under the HITMAN Co-op name.
+//
+// Changed for CoopFreelancer (2026-12-29), not by Jordan Rodrigues: the places marked "Changed for
+// CoopFreelancer". See README.md in this folder.
 
 #include "CrashGuards.h"
 
@@ -24,6 +27,7 @@ namespace {
         MuteSpeech, // in ZActor's ICharacterSpeakController::Speak: take its "no voice" path
         SkipUnit,   // at a function's entry (an actor's AI record in rcx): return at once
         NullGuard,  // a call whose result is read through: return instead when it is null
+        KeepList,   // taking an entry out of a list: skip the last step when it wasn't in it (rsi: where it was, rbp: the end)
         NullSlot,   // at a function's entry (the actor manager in rcx, a runtime id in edx): return when that slot has no actor
     };
 
@@ -76,8 +80,15 @@ namespace {
         // out already: a guest's game went down there when the host's mission ended and the
         // guest's restarted for it (3.290.1, +0x16ab68 reading 0x28).
         { "restart guard 4", "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 55 41 54 41 55 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00 0F 28 05 ?? ?? ?? ?? 48 8D 35 ?? ?? ?? ?? 4C 63 F2 48 8D BE", 15, Kind::NullSlot },
+        { "group list guard", "8D 41 FF 41 89 87 00 10 00 00 49 8B 0C C7 48 85 C9 74 05 E8", 14, Kind::KeepList },
     };
 
+    // Changed for CoopFreelancer (a patch of its own, in the list below the original ones): someone leaves
+    // an "investigate" group of the AI's. Guards are in a second list too, and whoever wears a guard's
+    // outfit now is taken out of that one without a look whether they were ever in it. The stand-in joined
+    // as a civilian and put on a guard's disguise, the list was empty, and the game read entry -1
+    // (+0x5db63d, 3.300.1, as the mission ended). lea eax,[rcx-1]; mov [r15+1000h],eax; mov rcx,[r15+rax*8];
+    // test rcx,rcx; je; call
     // Where the reasoning's per-actor AI records are: the actor manager passes their table to the
     // loop that calls it (lea rcx,[table]; ...; call loop), and the loop indexes it by runtime id
     // (movsxd rax,[ids]; imul rcx,rax,<size>; add rcx,<skip>).
@@ -401,6 +412,26 @@ void CrashGuards::SetActor(void* p_Actor) {
     g_Speaker = p_Actor && g_SpeakerOffset ? static_cast<uint8_t*>(p_Actor) + g_SpeakerOffset : nullptr;
 }
 
+void CrashGuards::ForgetActor(void* p_Actor) {
+    size_t s_Count = 0;
+
+    while (s_Count < c_MaxGuarded && g_Guarded[s_Count])
+        ++s_Count;
+
+    for (size_t i = 0; i < s_Count; ++i) {
+        if (g_Guarded[i] != p_Actor)
+            continue;
+
+        g_Guarded[i] = g_Guarded[s_Count - 1].load(); // the last takes its place
+        g_Guarded[s_Count - 1] = nullptr;
+        g_GuardedNext = s_Count - 1;
+        break;
+    }
+
+    if (g_Actor == p_Actor)
+        SetActor(nullptr);
+}
+
 void CrashGuards::SetKnowledge(void* p_Knowledge, bool p_Think) {
     g_Knowledge = p_Knowledge;
 
@@ -615,6 +646,15 @@ int CrashGuards::Install() {
             Emit(s_Stub, { 0x48, 0xB8 }); // mov rax,callee
             Emit64(s_Stub, s_Callee);
             Emit(s_Stub, { 0xFF, 0xD0 }); // call rax
+            EmitJump(s_Stub, s_Resume);
+        }
+        else if (s_Patch.kind == Kind::KeepList) {
+            Emit(s_Stub, { 0x48, 0x39, 0xEE });       // cmp rsi,rbp: past the end, so not in the list
+            Emit(s_Stub, { 0x74, 0x1C });             // je not in it (14 + 14 bytes on)
+            s_Stub.insert(s_Stub.end(), s_Patch.original.begin(), s_Patch.original.end());
+            EmitJump(s_Stub, s_Resume);
+            // not in it: the list stays as it is, and nothing is let go of (the next test sees null)
+            Emit(s_Stub, { 0x31, 0xC9 });             // xor ecx,ecx
             EmitJump(s_Stub, s_Resume);
         }
         else if (s_Patch.kind == Kind::SkipUnit) {

@@ -1,6 +1,9 @@
 // HITMAN Co-op by Jordan Rodrigues. Official: https://github.com/JordanRodrigues021/hitman-coop
 // Copyright (C) 2026 Jordan Rodrigues. GPL-3.0 with additional terms, see LICENSE: keep this notice and
 // the author credit, and don't publish a changed copy as your own work or under the HITMAN Co-op name.
+//
+// Changed for CoopFreelancer (2026-12-29), not by Jordan Rodrigues: the places marked "Changed for
+// CoopFreelancer". See README.md in this folder.
 
 #pragma once
 
@@ -36,6 +39,8 @@ namespace CrashGuards {
     int32_t AlertFloor(const void* p_Knowledge);
     // The stand-in. Kept until the next one: it must still be set while the scene tears it down.
     // The restart guards cover every stand-in set (the last 16).
+    // Changed for CoopFreelancer: this stand-in was deleted; its address may be another actor's next.
+    void ForgetActor(void* p_Actor);
     void SetActor(void* p_Actor);
     // Its AI knowledge, whose alert level is held at ambient (see HitmanCoop's tension detour).
     // Cleared when a scene is cleared, so a later NPC reusing the address is left alone.

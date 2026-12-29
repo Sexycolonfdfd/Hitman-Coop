@@ -144,6 +144,9 @@ namespace {
     }
 
     bool Ours(std::string_view p_Name) { return p_Name == c_Ours || p_Name == c_Wait; }
+
+    // The results after our player has left the mission: the partner's goes on meanwhile.
+    bool MissionOver(std::string_view p_Name) { return p_Name.starts_with("Evergreen_EndPage"); }
 }
 
 void GamePause::NoteGameTime(int64_t p_Ticks, double p_Now) {
@@ -195,15 +198,12 @@ bool GamePause::Available() {
 }
 
 bool GamePause::MenuOpen() {
-    if (g_ClockStopped)
-        return true;
-
     if (!Available())
-        return false;
+        return g_ClockStopped;
 
-    bool s_Any = false;
-    ForEachRequest([](std::string_view p_Name, void* p_Any) { *static_cast<bool*>(p_Any) |= !Ours(p_Name); }, &s_Any);
-    return s_Any;
+    int s_Any = 0; // 1: stopped, 2: by the results
+    ForEachRequest([](std::string_view p_Name, void* p_Any) { *static_cast<int*>(p_Any) |= MissionOver(p_Name) ? 2 : Ours(p_Name) ? 0 : 1; }, &s_Any);
+    return s_Any == 1 || (s_Any == 0 && g_ClockStopped);
 }
 
 namespace {

@@ -166,9 +166,43 @@ void SdkWorld::CheckReleasedTemplates() {
         m_Trace("scene: templates let go of, holders now:" + s_Counts);
 }
 
+namespace {
+    // Under SEH, so without objects of its own: false when the game faulted.
+    bool DeleteEntityRaw(const ZEntityRef& p_Entity, const SExternalReferences& p_Refs) noexcept {
+        __try {
+            Functions::ZEntityManager_DeleteEntity->Call(Globals::EntityManager, p_Entity, p_Refs);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+}
+
+// Changed for CoopFreelancer. The scene does not own the stand-in: clearing a level deletes its bricks and
+// its root, and an entity made from outside only has that root for its place (3.300.1, read in the game's
+// code). It was switched off with the level, came along, and was switched on again in the next one, after
+// the files it was made from had gone. Deleted here: after the level's clearing has taken it out of the
+// AI's groups and lists (deleting it before that left the game holding it), and before the next level.
+// A restart doesn't load a level: there it stays as it was, see CrashGuards.
+void SdkWorld::DeleteOldStandIns() {
+    const auto s_Old = std::move(m_OldStandIns);
+    m_OldStandIns.clear();
+
+    for (const auto& [s_Entity, s_Actor] : s_Old) {
+        const SExternalReferences s_Refs {};
+        const bool s_Done = DeleteEntityRaw(s_Entity, s_Refs);
+
+        if (s_Done)
+            CrashGuards::ForgetActor(s_Actor);
+
+        if (m_Trace)
+            m_Trace(s_Done ? "scene: the last level's stand-in deleted" : "scene: the game faulted deleting the last level's stand-in");
+    }
+}
+
 // Changed for CoopFreelancer: the stand-in's template was kept for good too, and would stop the game the
-// same way wherever its file belongs to the level. Only our count on it is taken back, not the file
-// taken out: the game does that itself if the file goes with the level, and if not nothing changes.
+// same way wherever its file belongs to the level. Let go of once the stand-in is deleted.
 void SdkWorld::LetGoPartnerTemplate() {
     const int s_Index = m_PartnerTemplate.m_nResourceIndex.val;
     m_PartnerTemplate.m_nResourceIndex.val = -1;
@@ -177,19 +211,24 @@ void SdkWorld::LetGoPartnerTemplate() {
     if (s_Index < 0)
         return;
 
-    auto& s_Info = (*Globals::ResourceContainer)->m_resources[s_Index];
+    const auto& s_Info = (*Globals::ResourceContainer)->m_resources[s_Index];
 
     if (s_Info.rid.GetID() != m_PartnerTemplateId || s_Info.refCount <= 0)
         return;
 
-    const long s_Left = InterlockedDecrement(&s_Info.refCount);
+    const int s_Package = s_Info.packageId;
+    {
+        TResourcePtr<ZTemplateEntityFactory> s_Drop; // lets go as it goes out of scope
+        s_Drop.m_nResourceIndex.val = s_Index;
+    }
 
     if (m_Trace)
-        m_Trace("scene: partner template let go of, holders now: " + std::to_string(s_Left) + ", package " + std::to_string(s_Info.packageId));
+        m_Trace("scene: partner template let go of, holders now: " + std::to_string(s_Info.refCount) + ", package " + std::to_string(s_Package));
 }
 
 void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
     CheckReleasedTemplates();
+    DeleteOldStandIns();
     LetGoPartnerTemplate();
     m_Scene = p_Scene;
     m_SceneLoading = IsMissionScene(p_Scene.scene);
@@ -199,8 +238,9 @@ void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
 }
 
 void SdkWorld::OnSceneCleared() {
-    // The scene owns every entity in it, including our stand-in. Deleting it here instead left the
-    // game holding a freed actor (crash at +0x60a58c on Restart Mission, 3.280.0); see CrashGuards.
+    // The stand-in isn't deleted here: that left the game holding a freed actor (crash at +0x60a58c on
+    // Restart Mission, 3.280.0); see CrashGuards, and DeleteOldStandIns for when it is (changed for
+    // CoopFreelancer).
     // The "unseen" modifier is switched off (that ends its frame update, which otherwise ran on
     // against the torn-down actor: crash at +0x322f55 after a restart, 3.280.0) and let go of its
     // actor: Restart Mission rebuilds the mission with our entities still in it and switches them
@@ -260,6 +300,9 @@ void SdkWorld::OnSceneCleared() {
     if (m_Trace)
         m_Trace("scene: cleared");
 
+    if (m_Partner)
+        m_OldStandIns.emplace_back(m_Partner, m_PartnerActor);
+
     m_Partner = {};
     m_PartnerAi = {};
     m_PartnerUnseen = {};
@@ -308,6 +351,7 @@ void SdkWorld::OnSceneCleared() {
     m_HeldItem.clear();
     m_ItemsSeen.clear();
     m_HeldTold.clear();
+    m_SlotsTold.clear();
     m_HeldTraces = 0;
     m_Doors.clear();
     m_DoorsFound = false;
@@ -5375,6 +5419,114 @@ std::string SdkWorld::ItemRepository(const ZHM5Item* p_Item) const {
     return s_Text == "00000000-0000-0000-0000-000000000000" ? std::string() : s_Text;
 }
 
+namespace {
+    // A character's attachment handler keeps a slot per place (right hand, left hand, free bone, back,
+    // rifle; EAttachLocation), each a pointer to the reference of the item there: the one ForgetItemRaw
+    // reads of an NPC. 47's is of the same class, told by its function table. Raw memory, under SEH.
+    bool ReadSlotsRaw(const void* p_Holder, size_t p_Offset, const void* p_Table, void** p_Out) noexcept {
+        __try {
+            if (!p_Holder || !p_Table)
+                return false;
+
+            const auto* s_Handler = *reinterpret_cast<uint8_t* const*>(static_cast<const uint8_t*>(p_Holder) + p_Offset);
+
+            if (!s_Handler || *reinterpret_cast<const void* const*>(s_Handler) != p_Table)
+                return false;
+
+            for (int i = 0; i < 5; ++i) {
+                void* const* s_Slot = *reinterpret_cast<void* const* const*>(s_Handler + 0x20 + i * 8);
+                p_Out[i] = s_Slot ? s_Slot[0] : nullptr;
+            }
+
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+
+    const void* TableRaw(const void* p_Object) noexcept {
+        __try {
+            return p_Object ? *static_cast<const void* const*>(p_Object) : nullptr;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {
+            return nullptr;
+        }
+    }
+}
+
+// Changed for CoopFreelancer: what our 47 has in hand and on the back, as the game keeps it (the way its
+// own "is this item in the hero's hand" condition looks). False if it isn't where this build has it.
+bool SdkWorld::ReadHands(std::string& p_Hand, std::string& p_Back) const {
+    static const void* s_Table = nullptr;
+
+    if (!s_Table && m_PartnerActor && m_PartnerActor->m_pInventoryHandler)
+        s_Table = TableRaw(m_PartnerActor->m_pInventoryHandler->m_pAttachmentHandler);
+
+    const auto s_Player = SDK()->GetLocalPlayer();
+
+    if (!s_Table || !s_Player || !s_Player.m_pInterfaceRef)
+        return false;
+
+    // The inventory keeps it at +0x50 (its 7th controller, as the SDK's Player mod takes it), 47 at +0x60.
+    const void* s_Inventory = nullptr;
+
+    if (const auto& s_Character = s_Player.m_pInterfaceRef->m_pCharacter; s_Character.m_pInterfaceRef && s_Character.m_pInterfaceRef->m_rSubcontrollerContainer.m_pInterfaceRef) {
+        const auto& s_All = s_Character.m_pInterfaceRef->m_rSubcontrollerContainer.m_pInterfaceRef->m_aReferencedControllers;
+
+        if (s_All.size() > 6)
+            s_Inventory = s_All[6].m_pInterfaceRef;
+    }
+
+    void* s_Slots[5] {};
+    const char* s_From = "47";
+
+    if (!ReadSlotsRaw(s_Player.m_pInterfaceRef, 0x60, s_Table, s_Slots)) {
+        s_From = "inventory";
+
+        if (!ReadSlotsRaw(s_Inventory, 0x50, s_Table, s_Slots)) {
+            if (m_Trace && m_SlotsTold != "none") {
+                m_SlotsTold = "none";
+                m_Trace("hands: the game's own record not found, going by where items are");
+            }
+
+            return false;
+        }
+    }
+
+    std::string s_Repo[5], s_Told = s_From;
+
+    for (int i = 0; i < 5; ++i) {
+        static constexpr const char* c_Names[] = { " | right ", " | left ", " | bone ", " | back ", " | rifle " };
+        s_Told += c_Names[i];
+
+        if (!s_Slots[i]) {
+            s_Told += "-";
+            continue;
+        }
+
+        ZEntityRef s_Ref;
+        s_Ref.m_pObj = static_cast<ZEntityType**>(s_Slots[i]);
+        const auto* s_Item = s_Ref.QueryInterface<ZHM5Item>();
+        s_Repo[i] = ItemRepository(s_Item);
+        s_Told += s_Repo[i].empty() ? std::string("not an item") : std::string(s_Item->m_pItemConfigDescriptor->m_sTitle.c_str()) + " " + s_Repo[i].substr(0, 8);
+    }
+
+    p_Hand = !s_Repo[0].empty() ? s_Repo[0] : s_Repo[1];
+    p_Back = !s_Repo[3].empty() ? s_Repo[3] : s_Repo[4];
+
+    if (m_Trace && s_Told != m_SlotsTold) {
+        m_SlotsTold = s_Told;
+
+        if (m_HeldTraces < 80) {
+            ++m_HeldTraces;
+            m_Trace("hands: " + s_Told);
+        }
+    }
+
+    return true;
+}
+
 std::string SdkWorld::LocalHeldItem() const {
     // A few times a second: it walks the level's items.
     if (m_Now < m_HeldCheckAt)
@@ -5400,6 +5552,10 @@ std::string SdkWorld::LocalHeldItem() const {
     const Owner47 s_Owner;
 
     if (s_Owner.refs.empty())
+        return m_HeldItem;
+
+    // Changed for CoopFreelancer: the game's own record of what is where on 47, if it is found.
+    if (ReadHands(m_HeldItem, m_BackItem))
         return m_HeldItem;
 
     // Every drawn item of ours (placed or not, whatever its id): one on the back, one in hand.

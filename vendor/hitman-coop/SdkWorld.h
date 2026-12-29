@@ -510,6 +510,8 @@ public:
     };
     mutable std::unordered_map<const void*, ItemSeen> m_ItemsSeen;
     mutable std::string m_HeldTold;
+    mutable std::string m_SlotsTold;
+    bool ReadHands(std::string& p_Hand, std::string& p_Back) const;
     mutable int m_HeldTraces = 0;
     mutable std::string m_BackItem; // on our 47's back (see LocalHeldItem)
     std::string m_BackItemSent;
@@ -746,6 +748,10 @@ private:
     void ReleaseTemplates();
     void CheckReleasedTemplates();
     void LetGoPartnerTemplate();
+    // The last level's stand-in, deleted before the next one loads (see DeleteOldStandIns).
+    // (More than one after restarts: each leaves its own behind.)
+    std::vector<std::pair<ZEntityRef, void*>> m_OldStandIns;
+    void DeleteOldStandIns();
     int m_PartnerRig = 0; // 0: skeletons not compared yet, 1: compared (m_BoneMap)
     std::vector<int32_t> m_RigParents; // the stand-in's skeleton
     std::vector<int32_t> m_BoneMap;    // its bone -> the partner's 47 bone (empty: the same)

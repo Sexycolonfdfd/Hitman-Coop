@@ -3,7 +3,7 @@ These files are the sync engine: copies from **HITMAN Co-op by Jordan Rodrigues*
 GPL-3.0 licence with additional terms (see LICENSE here).
 
 All are unchanged except `SdkWorld.cpp` and `SdkWorld.h` (changed for CoopFreelancer on 2026-12-28 and
-2026-12-29) and `GamePause.cpp` and `GamePause.h` (2026-12-29)
+2026-12-29) and `GamePause` and `CrashGuards` (.cpp and .h, 2026-12-29)
 (each place is marked "Changed for CoopFreelancer"):
 
 - The helper entities made for the partner are deleted when a level is cleared, and their templates let
@@ -18,6 +18,10 @@ All are unchanged except `SdkWorld.cpp` and `SdkWorld.h` (changed for CoopFreela
 - The stand-in's template is let go of when another level loads, and its walking helpers are switched off
   (both kept level files for good, which stops the game when the level goes).
 - Anything that stops our game pauses the partner's, not only menus (a photo just taken).
-- The item in hand: only one within reach of our 47 and moving, not a holstered one left elsewhere.
+- The item in hand is read from the game's own record of what is in 47's hands and on his back; if that
+  isn't found, only an item within reach and moving, not a holstered one left elsewhere.
+- The stand-in is deleted once its level is cleared: it isn't the level's, and came along into the next.
+- One more guard in the game: someone in a guard's outfit who was never in an AI group's list of guards
+  isn't taken out of it (the stand-in, after a change of disguise).
 
 CoopFreelancer is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.
