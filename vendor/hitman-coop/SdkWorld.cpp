@@ -1493,8 +1493,10 @@ void SdkWorld::PickLocalVictim() {
             const bool s_Down = ActorDown(s_Actor);
             float s_Score;
 
-            if (s_Down)
+            if (s_Down) {
                 WatchDrag(s_Id, s_Actor, s_At, s_Local.pos, s_Speed);
+                NoticeKilledWhileOut(s_Id, s_Actor);
+            }
 
             if (m_HeldDown.count(s_Id) && !InOurHands(s_Id, s_Actor))
                 continue;
@@ -3088,9 +3090,6 @@ void SdkWorld::ListNpcs(std::vector<coop::NpcState>& p_Out) const {
         s_State.xf = ToTransform(s_Spatial->GetObjectToWorldMatrix());
         s_State.flags = (Dead(s_Actor) ? 0 : coop::NpcFlag_Alive) | (Pacified(s_Actor) ? coop::NpcFlag_Pacified : 0);
         s_State.tension = static_cast<uint8_t>(std::clamp<int32_t>(CrashGuards::TensionOf(s_Actor->m_pKnowledge), 0, 255));
-
-        NoticeKilledWhileOut(s_Id, s_Actor);
-        s_State.flags = (Dead(s_Actor) ? 0 : coop::NpcFlag_Alive) | (Pacified(s_Actor) ? coop::NpcFlag_Pacified : 0);
 
         // Knocked out on the partner's screen: dead here only for want of a knock-out call. (Changed
         // for CoopFreelancer: until it is killed. It was reported as knocked out for good, so the
