@@ -5,10 +5,14 @@ GPL-3.0 licence with additional terms (see LICENSE here).
 All are unchanged except `SdkWorld.cpp` and `SdkWorld.h`, changed for CoopFreelancer on 2026-12-28
 (each place is marked "Changed for CoopFreelancer"):
 
-- The partner templates are let go of when a different level loads. Held for good, the game stopped
-  itself on the second mission of a session ("non-zero refcount ... when unmounting package").
+- The helper entities made for the partner are deleted when a level is cleared, and their templates let
+  go of. Kept, the templates stopped the game on the second mission of a session, and the entities came
+  along into the next level.
+- Someone knocked out and then killed by the partner is killed in our game too (it was only taken for
+  dead), and loses the knock-out icon. One the partner knocked out and our 47 killed is told as dead.
+- A drag is told whoever knocked the body out, and seen by the body moving when the game doesn't say so.
 - A body our 47 throws over an edge is told as put away, a body put in a container a moment after it
   was told as moved is told too, and so is one handled within 4 seconds of going down.
-- Someone knocked out and then killed by the partner loses the knock-out icon.
+- Someone about to go down for the partner is first put where they are in the partner's game.
 
 CoopFreelancer is not the official HITMAN Co-op and is not made, supported or endorsed by Jordan Rodrigues.

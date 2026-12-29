@@ -383,6 +383,9 @@ DEFINE_PLUGIN_DETOUR(CoopFreelancer, void, OnEventSent, ZAchievementManagerSimpl
 
     // About someone who only went down here because the partner took them down in their game.
     if (c_Victim.contains(s_Name) && m_World.IsPartnerKillEvent(s_Json)) {
+        // Knocked out by the partner and finished here (or by them): dead either way, and noted as
+        // such, or our game went on reporting them as knocked out.
+        if (s_Name == "Kill") m_World.NotePacified(s_Json, false);
         if (s_Down) m_World.AddPartnerKillKey(cofl::JsonString(s_Json, "RepositoryId"), s_Json);
         if (m_IgnorePartnerKills) return HookResult<void>(HookAction::Return());
         return HookResult<void>(HookAction::Continue());

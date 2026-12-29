@@ -334,7 +334,7 @@ public:
         bool handled = false;    // dragged or dumped by our 47 since last told (only that is told)
         // Changed for CoopFreelancer: where our 47 last had it in hand, whether it was dumped (not
         // just put down), and until when a body told as moved may still be told as put away.
-        coop::Vec3 letGoAt;
+        float letGoZ = 0.f;
         bool dumped = false;
         double oursUntil = -100.0;
         // Still in its clothes (ZActor's m_bHasClothOutfit), watched on every scan: however the
@@ -628,6 +628,17 @@ private:
     ZActor* m_LocalVictim = nullptr;
     uint64_t m_LocalVictimId = 0;
     double m_LocalVictimDownAt = -1.0;
+    // Changed for CoopFreelancer: a body near our 47 that keeps moving is in its hands, whatever the
+    // game's own "being dragged" says (not set for every drag: a body was moved 11 m, nothing told).
+    struct DragWatch {
+        coop::Vec3 ref;
+        double refAt = 0.0;
+        double until = -100.0;
+        float ourZ = 0.f; // how high our 47 stood while it had the body
+    };
+    std::unordered_map<uint64_t, DragWatch> m_DragWatch;
+    bool InOurHands(uint64_t p_Id, ZActor* p_Actor) const;
+    void WatchDrag(uint64_t p_Id, ZActor* p_Actor, const coop::Vec3& p_Pos, const coop::Vec3& p_Ours, float p_OurSpeed);
     std::vector<PoseHook::Bone> m_VictimBones;
     // The partner's victim, posed and placed as on their screen.
     ZActor* m_RemoteVictim = nullptr;
@@ -705,7 +716,7 @@ private:
     bool m_GuardOnSpawn = true; // test: off with "noguards", added later with "guards"
     ZEntityRef m_PartnerAi;
     ZEntityRef m_PartnerUnseen;
-    // Their templates, kept until another level loads (see SpawnQn, ReleaseOldTemplates).
+    // Their templates, kept until the level is cleared (see SpawnQn, ReleaseTemplates).
     // Changed for CoopFreelancer: they were kept for good.
     struct QnFactories {
         TResourcePtr<ZTemplateEntityBlueprintFactory> blueprint;
@@ -716,9 +727,13 @@ private:
     // its blueprint, as members are destroyed in reverse.)
     std::unique_ptr<QnFactories> m_AiFactories;
     std::unique_ptr<QnFactories> m_UnseenFactories;
-    std::string m_TemplateScene; // the level they were loaded in
+    // What was made from them. The level going away doesn't take these with it: they came along to
+    // the next one and were started again there, so they are deleted when a level is cleared.
+    std::vector<ZEntityRef> m_QnSpawned;
+    std::vector<std::pair<int, uint64_t>> m_LetGoTemplates; // their places in the game's list, to check on
     ZEntityRef SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, std::unique_ptr<QnFactories>& p_Keep);
-    void ReleaseOldTemplates(const std::string& p_NextScene);
+    void ReleaseTemplates();
+    void CheckReleasedTemplates();
     int m_PartnerRig = 0; // 0: skeletons not compared yet, 1: compared (m_BoneMap)
     std::vector<int32_t> m_RigParents; // the stand-in's skeleton
     std::vector<int32_t> m_BoneMap;    // its bone -> the partner's 47 bone (empty: the same)
@@ -748,6 +763,23 @@ private:
     std::unordered_set<std::string> m_PartnerKills; // actor names and repository ids, for this mission
     void KillForPartner(ZActor* p_Actor, EDamageEvent p_Event, EDeathBehavior p_Behavior);
     bool PacifyForPartner(ZActor* p_Actor);
+    // Changed for CoopFreelancer: someone lying knocked out here, killed in the partner's game, is
+    // killed for real (it was only taken for dead: still there to be killed, and no target gone).
+    bool HitForPartner(ZActor* p_Actor, uint32_t p_DeathType);
+    struct Finish {
+        ZActor* actor = nullptr;
+        double at = 0.0;
+        int tries = 0;
+    };
+    std::unordered_map<uint64_t, Finish> m_Finishing;
+    void UpdateFinishing();
+    // Knocked out by the partner, then killed here: no longer reported as knocked out.
+    std::unordered_map<uint64_t, double> m_NoLongerOut;
+    std::unordered_set<uint64_t> m_SeenOut;
+    void NoticeKilledWhileOut(uint64_t p_Id, ZActor* p_Actor);
+    void PlaceForKnockOut(uint64_t p_Id, ZActor* p_Actor, const coop::Vec3& p_Pos);
+    coop::Vec3 m_RemoteVictimPos;
+    double m_RemoteVictimPosAt = -100.0;
     // Knocks out (alive) or kills the partner's victim here, as it is on their screen.
     void PutDown(ZActor* p_Actor, uint64_t p_Id, uint8_t p_Flags);
     bool m_RemoteVictimDowned = false; // put down here already

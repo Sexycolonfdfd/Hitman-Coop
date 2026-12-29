@@ -114,35 +114,60 @@ bool SdkWorld::IsMissionScene(const std::string& p_Scene) {
 // Changed for CoopFreelancer. The game takes the last level's files out while it loads a different
 // one, and stops itself ("Resource '00C0FFEE4A0D0002' has non-zero refcount '3' when unmounting
 // package", 3.300.1) if anyone still holds one: these templates were kept for good, so the second
-// mission of a session never loaded. Let go of here, just before that, when the level they were
-// made in is gone with every entity made from them. A restart loads the same level, which keeps
-// those entities (see OnSceneCleared), so there they stay.
-void SdkWorld::ReleaseOldTemplates(const std::string& p_NextScene) {
-    if ((!m_AiFactories && !m_UnseenFactories) || p_NextScene == m_TemplateScene)
+// mission of a session never loaded. Letting go of them alone wasn't enough: the entities made from
+// them came along into the next level (the safehouse) and were started there, reading what had gone
+// (crash at +0xf19a83, ZActorAIPerceptibilityDisable). So the entities are deleted first, while the
+// level and its actors are still there, and then the templates, as the SDK's editor does its own.
+void SdkWorld::ReleaseTemplates() {
+    if (m_QnSpawned.empty() && !m_AiFactories && !m_UnseenFactories)
         return;
 
-    // How many still hold each, before and after: any left after is what stops the game.
-    std::string s_Counts;
+    size_t s_Deleted = 0;
+
+    for (auto& s_Entity : m_QnSpawned) {
+        if (s_Entity && s_Entity.GetEntity()) {
+            Functions::ZEntityManager_DeleteEntity->Call(Globals::EntityManager, s_Entity, {});
+            ++s_Deleted;
+        }
+    }
+
+    m_QnSpawned.clear();
 
     for (auto* s_Keep : { &m_AiFactories, &m_UnseenFactories }) {
         if (!*s_Keep)
             continue;
 
-        const int s_Index = (*s_Keep)->blueprint.m_nResourceIndex.val;
-        const auto s_Holders = [s_Index] { return s_Index < 0 ? 0L : (*Globals::ResourceContainer)->m_resources[s_Index].refCount; };
-        const long s_Before = s_Holders();
+        for (const int s_Index : { (*s_Keep)->blueprint.m_nResourceIndex.val, (*s_Keep)->factory.m_nResourceIndex.val })
+            if (s_Index >= 0)
+                m_LetGoTemplates.emplace_back(s_Index, (*Globals::ResourceContainer)->m_resources[s_Index].rid.GetID());
+
         s_Keep->reset();
-        s_Counts += " " + std::to_string(s_Before) + "->" + std::to_string(s_Holders());
     }
 
-    m_TemplateScene.clear();
+    if (m_Trace)
+        m_Trace("scene: partner helpers deleted (" + std::to_string(s_Deleted) + ") and their templates let go of");
+}
+
+// How many still hold each template, as another level starts loading: any is what stops the game.
+void SdkWorld::CheckReleasedTemplates() {
+    if (m_LetGoTemplates.empty())
+        return;
+
+    std::string s_Counts;
+
+    for (const auto& [s_Index, s_Id] : m_LetGoTemplates) {
+        const auto& s_Info = (*Globals::ResourceContainer)->m_resources[s_Index];
+        s_Counts += s_Info.rid.GetID() == s_Id ? " " + std::to_string(s_Info.refCount) : " gone";
+    }
+
+    m_LetGoTemplates.clear();
 
     if (m_Trace)
-        m_Trace("scene: the last level's partner templates let go of (holders" + s_Counts + ")");
+        m_Trace("scene: templates let go of, holders now:" + s_Counts);
 }
 
 void SdkWorld::OnSceneLoading(const coop::SceneDesc& p_Scene) {
-    ReleaseOldTemplates(p_Scene.scene);
+    CheckReleasedTemplates();
     m_Scene = p_Scene;
     m_SceneLoading = IsMissionScene(p_Scene.scene);
     m_InScene = false;
@@ -174,6 +199,12 @@ void SdkWorld::OnSceneCleared() {
     }
 
     m_BodyUnseen.clear();
+    m_DragWatch.clear();
+    m_Finishing.clear();
+    m_NoLongerOut.clear();
+    m_SeenOut.clear();
+    m_RemoteVictimPosAt = -100.0;
+    ReleaseTemplates();
 
     // Copies of the partner's items, and the stand-in's, are the scene's: freed with it.
     m_Copies.clear();
@@ -209,9 +240,6 @@ void SdkWorld::OnSceneCleared() {
     m_Partner = {};
     m_PartnerAi = {};
     m_PartnerUnseen = {};
-    // m_AiFactories and m_UnseenFactories stay loaded: Restart Mission rebuilds the mission with our entities still
-    // in it, and releasing their factories here freed them under it (crash at +0x322e91 when the
-    // rebuild switched the freed "unseen" modifier on again, 3.280.0).
     m_PartnerActor = nullptr;
     m_RigBody = m_RigAnimator = m_RigSkeleton = nullptr;
     GamePause::Forget();
@@ -860,16 +888,14 @@ constexpr const char* c_PartnerUnseenJson = "{\"tempHash\":\"00C0FFEE4A0D0003\",
 
 }
 
-// Each template is loaded once a level and its factories kept while it lasts: released, the entity's data went
-// with them and the game crashed reading the freed names, and a restart keeps the entities from
-// before it in the rebuilt mission.
+// Each template is loaded once a level and its factories kept while it lasts: released, the entity's
+// data went with them and the game crashed reading the freed names. The entities outlive the level (a
+// restart, or another one loading), so ReleaseTemplates deletes them before it lets go.
 ZEntityRef SdkWorld::SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef p_Parent, std::unique_ptr<QnFactories>& p_Keep) {
     if (!p_Keep)
         p_Keep = std::make_unique<QnFactories>();
 
     if (!p_Keep->loaded) {
-        m_TemplateScene = m_Scene.scene;
-
         if (!SDK()->LoadQnEntity(ZString(std::string_view(p_Json)), p_Keep->blueprint, p_Keep->factory))
             return {};
 
@@ -878,6 +904,10 @@ ZEntityRef SdkWorld::SpawnQn(const char* p_Json, const char* p_Name, ZEntityRef 
 
     ZEntityRef s_Entity;
     Functions::ZEntityManager_NewEntity->Call(Globals::EntityManager, s_Entity, ZString(std::string_view(p_Name)), p_Keep->factory, p_Parent, {}, -1);
+
+    if (s_Entity)
+        m_QnSpawned.push_back(s_Entity);
+
     return s_Entity;
 }
 
@@ -1386,6 +1416,47 @@ bool ActorDown(ZActor* p_Actor) {
 }
 }
 
+// Changed for CoopFreelancer (both, see DragWatch).
+bool SdkWorld::InOurHands(uint64_t p_Id, ZActor* p_Actor) const {
+    if (p_Actor->m_bIsBeingDragged || p_Actor->m_bIsBeingDumped)
+        return true;
+
+    const auto s_It = m_DragWatch.find(p_Id);
+    return s_It != m_DragWatch.end() && m_Now < s_It->second.until;
+}
+
+void SdkWorld::WatchDrag(uint64_t p_Id, ZActor* p_Actor, const coop::Vec3& p_Pos, const coop::Vec3& p_Ours, float p_OurSpeed) {
+    const bool s_Told = p_Actor->m_bIsBeingDragged || p_Actor->m_bIsBeingDumped;
+
+    // Out of reach, or pulled along for the partner: not in our hands.
+    if (!s_Told && (coop::Distance(p_Pos, p_Ours) > 2.2f || m_MovedBodies.contains(p_Id)))
+        return;
+
+    auto& s_Watch = m_DragWatch[p_Id];
+
+    // Our 47's height while it has the body, not the body's: that one falls when it is dumped.
+    if (s_Told || m_Now < s_Watch.until)
+        s_Watch.ourZ = p_Ours.z;
+
+    if (m_Now - s_Watch.refAt < 0.35)
+        return;
+
+    // Seen a moment ago too, lying for a second already (not still falling), and both moving.
+    const auto s_Body = m_Bodies.find(p_Id);
+    const bool s_Lay = s_Body != m_Bodies.end() && m_Now - s_Body->second.downAt > 1.5;
+
+    if (s_Lay && m_Now - s_Watch.refAt < 0.8 && p_OurSpeed > 0.15f && coop::Distance(p_Pos, s_Watch.ref) > 0.15f) {
+        if (m_Trace && m_Now >= s_Watch.until)
+            m_Trace(std::string("body: ") + p_Actor->m_sActorName.c_str() + " dragged by our 47" + (s_Told ? "" : " (seen by its moving)"));
+
+        s_Watch.until = m_Now + 1.2;
+        s_Watch.ourZ = p_Ours.z;
+    }
+
+    s_Watch.ref = p_Pos;
+    s_Watch.refAt = m_Now;
+}
+
 void SdkWorld::PickLocalVictim() {
     coop::Transform s_Local;
     ZActor* s_Best = nullptr;
@@ -1405,7 +1476,9 @@ void SdkWorld::PickLocalVictim() {
         m_VictimPickAt = m_Now;
 
         for (const auto& [s_Id, s_Actor] : m_NpcsById) {
-            if (!s_Actor || !s_Actor->m_bEnabled || m_HeldDown.count(s_Id) || s_Actor == m_RemoteVictim)
+            // Changed for CoopFreelancer: a body the partner knocked out (m_HeldDown) was left out
+            // even when our 47 dragged it, so the partner never saw that.
+            if (!s_Actor || !s_Actor->m_bEnabled || s_Actor == m_RemoteVictim)
                 continue;
 
             ZEntityRef s_Ref;
@@ -1415,11 +1488,18 @@ void SdkWorld::PickLocalVictim() {
             if (!s_Spatial)
                 continue;
 
-            const float s_Distance = coop::Distance(ToTransform(s_Spatial->GetObjectToWorldMatrix()).pos, s_Local.pos);
+            const coop::Vec3 s_At = ToTransform(s_Spatial->GetObjectToWorldMatrix()).pos;
+            const float s_Distance = coop::Distance(s_At, s_Local.pos);
             const bool s_Down = ActorDown(s_Actor);
             float s_Score;
 
-            if (s_Actor->m_bIsBeingDragged && s_Distance < 3.f)
+            if (s_Down)
+                WatchDrag(s_Id, s_Actor, s_At, s_Local.pos, s_Speed);
+
+            if (m_HeldDown.count(s_Id) && !InOurHands(s_Id, s_Actor))
+                continue;
+
+            if (s_Down && InOurHands(s_Id, s_Actor) && s_Distance < 3.f)
                 s_Score = s_Distance - 10.f;
             // (No time yet on the frame it goes down: it was dropped right there, released standing
             // to the partner, whose copy then got up again.)
@@ -1525,7 +1605,9 @@ void SdkWorld::ShowRemoteVictim(uint64_t p_Id, const coop::Transform& p_Xf, cons
         m_RemoteVictim = s_Actor;
         m_RemoteVictimId = p_Id;
         m_RemoteVictimRig = 0;
-        m_RemoteVictimDowned = m_HeldDown.count(p_Id) != 0;
+        // Changed for CoopFreelancer: one we took down ourselves lies here too.
+        m_RemoteVictimDowned = m_HeldDown.count(p_Id) != 0 || ActorDown(s_Actor);
+        m_RemoteVictimDownPos = p_Xf.pos;
         m_RemoteVictimDragged = false;
         m_RemoteVictimStilled = false;
 
@@ -1542,6 +1624,8 @@ void SdkWorld::ShowRemoteVictim(uint64_t p_Id, const coop::Transform& p_Xf, cons
     }
 
     m_RemoteVictimFlags = p_Flags;
+    m_RemoteVictimPos = p_Xf.pos;
+    m_RemoteVictimPosAt = m_Now;
 
     // Down on the partner's screen: knocked out or killed here too, at once, and left to fall the
     // game's own way. Its streamed pose is no use from here: a fall is a ragdoll, and an NPC's
@@ -1556,7 +1640,7 @@ void SdkWorld::ShowRemoteVictim(uint64_t p_Id, const coop::Transform& p_Xf, cons
             return;
         }
 
-        if (!m_RemoteVictimDragged && coop::Distance(m_RemoteVictimDownPos, p_Xf.pos) < 0.75f)
+        if (!m_RemoteVictimDragged && coop::Distance(m_RemoteVictimDownPos, p_Xf.pos) < 0.4f)
             return;
 
         m_RemoteVictimDragged = true;
@@ -1681,6 +1765,9 @@ void SdkWorld::ReleaseRemoteVictim() {
 void SdkWorld::PutDown(ZActor* p_Actor, uint64_t p_Id, uint8_t p_Flags) {
     const bool s_Alive = (p_Flags & coop::NpcFlag_Alive) != 0;
     m_DownForPartner.insert(p_Id);
+
+    if (m_Now - m_RemoteVictimPosAt < 1.0 && p_Id == m_RemoteVictimId)
+        PlaceForKnockOut(p_Id, p_Actor, m_RemoteVictimPos);
 
     if (s_Alive)
         m_HeldDown.insert(p_Id);
@@ -2135,6 +2222,11 @@ bool SdkWorld::PacifyForPartner(ZActor* p_Actor) {
     g_Pacified.insert(p_Actor);
     CrashGuards::SetPuppet(p_Actor, false); // its AI back first, for the game's own knock-out handling
 
+    return HitForPartner(p_Actor, static_cast<uint32_t>(EDeathType::eDT_PACIFY));
+}
+
+// Changed for CoopFreelancer: split from the above, to kill with too.
+bool SdkWorld::HitForPartner(ZActor* p_Actor, uint32_t p_DeathType) {
     ReflectedValue s_Hit("SHitInfo");
 
     if (!s_Hit.Valid())
@@ -2144,11 +2236,111 @@ bool SdkWorld::PacifyForPartner(ZActor* p_Actor) {
     p_Actor->GetID(s_Victim);
 
     if (!s_Hit.Set("m_rHitEntity", s_Victim) || !s_Hit.Set("m_rWeaponOwner", m_Partner) ||
-        !s_Hit.Set("m_nDeathType", static_cast<uint32_t>(EDeathType::eDT_PACIFY)) ||
+        !s_Hit.Set("m_nDeathType", p_DeathType) ||
         !s_Hit.Set("m_nDeathContext", static_cast<uint32_t>(EDeathContext::eDC_NOT_HERO)))
         return false;
 
     return Hooks::ZActor_YouGotHit->Call(static_cast<IBaseCharacter*>(p_Actor), *static_cast<const SHitInfo*>(s_Hit.Data()));
+}
+
+// Changed for CoopFreelancer. The kill is checked a moment later: tried once more the other way if the
+// game still has it knocked out, then left as it was before (dead by our word only).
+void SdkWorld::UpdateFinishing() {
+    for (auto s_It = m_Finishing.begin(); s_It != m_Finishing.end();) {
+        auto& s_Finish = s_It->second;
+        ZActor* s_Actor = FindNpc(s_It->first);
+
+        if (!s_Actor || s_Actor != s_Finish.actor) {
+            s_It = m_Finishing.erase(s_It);
+            continue;
+        }
+
+        if (m_Now - s_Finish.at < 0.7) {
+            ++s_It;
+            continue;
+        }
+
+        const bool s_StillOut = s_Actor->IsPacified();
+
+        if (s_StillOut && s_Finish.tries == 0) {
+            s_Finish.tries = 1;
+            s_Finish.at = m_Now;
+            KillForPartner(s_Actor, EDamageEvent::eDE_UNDEFINED, EDeathBehavior::eDB_IMPACT_ANIM);
+            ++s_It;
+            continue;
+        }
+
+        if (s_StillOut)
+            CrashGuards::SetPuppet(s_Actor, true);
+
+        if (m_Trace)
+            m_Trace(std::string("kill: ") + s_Actor->m_sActorName.c_str() +
+                (s_StillOut ? " still only knocked out in our game: dead by our word" : s_Finish.tries ? " dead for real (second try)" : " dead for real"));
+
+        s_It = m_Finishing.erase(s_It);
+    }
+}
+
+// Changed for CoopFreelancer: the game had it knocked out and now has it dead, so it was killed.
+void SdkWorld::NoticeKilledWhileOut(uint64_t p_Id, ZActor* p_Actor) {
+    if (p_Actor->IsPacified()) {
+        m_SeenOut.insert(p_Id);
+        m_NoLongerOut.erase(p_Id);
+        return;
+    }
+
+    // (Not while it is dragged or put away: what the game calls it then isn't known.)
+    if (!m_SeenOut.contains(p_Id) || !p_Actor->IsDead() || p_Actor->m_bBodyHidden || InOurHands(p_Id, p_Actor)) {
+        m_NoLongerOut.erase(p_Id);
+        return;
+    }
+
+    if (m_Now - m_NoLongerOut.try_emplace(p_Id, m_Now).first->second < 1.0)
+        return;
+
+    m_SeenOut.erase(p_Id);
+    m_NoLongerOut.erase(p_Id);
+
+    const bool s_WasOut = g_Pacified.erase(p_Actor) > 0;
+
+    if ((m_HeldDown.erase(p_Id) > 0 || s_WasOut) && !g_KilledDown.contains(p_Actor)) {
+        m_KillEventsByName[p_Actor->m_sActorName.c_str()] = m_Now; // killed in our game: ours to tell
+
+        if (m_Trace)
+            m_Trace(std::string("kill: ") + p_Actor->m_sActorName.c_str() + " lay knocked out and was killed in our game");
+    }
+}
+
+// Changed for CoopFreelancer: about to be knocked out (or killed) for the partner, still standing: put
+// where theirs is first. It fell wherever ours happened to be, and no pull got it over from there.
+void SdkWorld::PlaceForKnockOut(uint64_t p_Id, ZActor* p_Actor, const coop::Vec3& p_Pos) {
+    coop::Transform s_Xf;
+
+    if (!p_Actor || ActorDown(p_Actor))
+        return;
+
+    ZEntityRef s_Ref;
+    p_Actor->GetID(s_Ref);
+    auto* s_Spatial = s_Ref.QueryInterface<ZSpatialEntity>();
+
+    if (!s_Spatial)
+        return;
+
+    s_Xf = ToTransform(s_Spatial->GetObjectToWorldMatrix());
+    const float s_Off = coop::Distance(s_Xf.pos, p_Pos);
+
+    if (s_Off < 0.5f)
+        return;
+
+    s_Xf.pos = p_Pos;
+    s_Spatial->SetObjectToWorldMatrixFromEditor(ToMatrix(s_Xf));
+    m_NpcPins.erase(p_Id);
+
+    if (m_Trace) {
+        char s_Text[200];
+        std::snprintf(s_Text, sizeof(s_Text), "victim: %s was %.1f m from the partner's, put there before going down", p_Actor->m_sActorName.c_str(), s_Off);
+        m_Trace(s_Text);
+    }
 }
 
 bool SdkWorld::KilledHere(uint64_t p_Id) const {
@@ -2207,8 +2399,10 @@ void SdkWorld::NotePacified(const std::string& p_EventJson, bool p_Pacified) {
 
     if (p_Pacified)
         g_Pacified.insert(s_Best);
-    else
+    else {
         g_Pacified.erase(s_Best);
+        m_HeldDown.erase(NpcIdOf(s_Best)); // changed for CoopFreelancer: dead now, not knocked out
+    }
 }
 
 bool SdkWorld::SharedName(const std::string& p_Name) const {
@@ -2895,7 +3089,12 @@ void SdkWorld::ListNpcs(std::vector<coop::NpcState>& p_Out) const {
         s_State.flags = (Dead(s_Actor) ? 0 : coop::NpcFlag_Alive) | (Pacified(s_Actor) ? coop::NpcFlag_Pacified : 0);
         s_State.tension = static_cast<uint8_t>(std::clamp<int32_t>(CrashGuards::TensionOf(s_Actor->m_pKnowledge), 0, 255));
 
-        // Knocked out on the partner's screen: dead here only for want of a knock-out call.
+        NoticeKilledWhileOut(s_Id, s_Actor);
+        s_State.flags = (Dead(s_Actor) ? 0 : coop::NpcFlag_Alive) | (Pacified(s_Actor) ? coop::NpcFlag_Pacified : 0);
+
+        // Knocked out on the partner's screen: dead here only for want of a knock-out call. (Changed
+        // for CoopFreelancer: until it is killed. It was reported as knocked out for good, so the
+        // partner never heard that our 47 had finished it.)
         if (m_HeldDown.count(s_Id))
             s_State.flags = coop::NpcFlag_Alive | coop::NpcFlag_Pacified;
 
@@ -3258,9 +3457,18 @@ void SdkWorld::KillNpc(uint64_t p_Id) {
     // g_KilledDown). It stayed knocked out, and could be woken up.
     if (s_Actor && !s_Actor->IsAlive() && Pacified(s_Actor)) {
         g_KilledDown.insert(s_Actor);
-        CrashGuards::SetPuppet(s_Actor, true);
+        m_HeldDown.erase(p_Id);
         s_Actor->m_bHasAIIcon = false; // changed for CoopFreelancer: no knock-out icon over the dead
         m_DownForPartner.insert(p_Id);
+
+        // Changed for CoopFreelancer: and killed in our game too, with a hit as from the game's own
+        // finishing off (see UpdateFinishing). Only our word for it left it there to be killed again.
+        if (!m_Finishing.contains(p_Id)) {
+            NotePartnerVictim(s_Actor);
+            CrashGuards::SetPuppet(s_Actor, false);
+            m_Finishing[p_Id] = { s_Actor, m_Now, 0 };
+            HitForPartner(s_Actor, static_cast<uint32_t>(EDeathType::eDT_KILL));
+        }
 
         if (m_Trace)
             m_Trace(std::string("kill: ") + s_Actor->m_sActorName.c_str() + " lay knocked out here and was killed in the partner's game: dead here too");
@@ -4674,6 +4882,8 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
     if (m_NpcsById.empty())
         return;
 
+    UpdateFinishing();
+
     for (const auto& [s_Id, s_Actor] : m_NpcsById) {
         coop::Transform s_Xf;
 
@@ -4745,13 +4955,11 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
         }
 
         // In our 47's hands (even right after the takedown).
-        if (s_Actor != m_RemoteVictim && (s_Actor->m_bIsBeingDragged || s_Actor->m_bIsBeingDumped)) {
-            // Changed for CoopFreelancer: where it was let go of (a dump's start, not its fall).
-            if (!s_Body.handled || (s_Actor->m_bIsBeingDragged && !s_Actor->m_bIsBeingDumped)) {
-                s_Body.letGoAt = s_Xf.pos;
-                s_Body.dumped = false;
-            }
-
+        if (s_Actor != m_RemoteVictim && InOurHands(s_Id, s_Actor)) {
+            // Changed for CoopFreelancer: how high our 47 stood with it (it stays up there when the
+            // body goes over an edge).
+            const auto s_Watch = m_DragWatch.find(s_Id);
+            s_Body.letGoZ = s_Watch != m_DragWatch.end() && s_Watch->second.ourZ != 0.f ? s_Watch->second.ourZ : std::max(s_Body.letGoZ, s_Xf.pos.z);
             s_Body.dumped = s_Body.dumped || s_Actor->m_bIsBeingDumped;
             s_Body.handled = true;
         }
@@ -4797,7 +5005,7 @@ void SdkWorld::CollectBodyChanges(std::vector<coop::ItemChange>& p_Out) {
 
         // Changed for CoopFreelancer: thrown over an edge. The partner's copy can't be pulled down
         // there after it (it stayed lying in plain view), so it is told as put away.
-        const float s_Drop = s_Body.letGoAt.z - s_Xf.pos.z;
+        const float s_Drop = s_Body.letGoZ - s_Xf.pos.z;
         const bool s_Over = s_Moved && (s_Drop > 3.f || (s_Body.dumped && s_Drop > 1.2f));
 
         s_Body.hidden = s_Hidden;

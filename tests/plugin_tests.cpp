@@ -66,7 +66,7 @@ int main() {
     b.mod.m_World.isPartner = true; CHECK(Hooks::ZActor_YouGotHit->Fire(&b.mod, &npc, hit)); b.mod.m_World.isPartner = false; // the partner can't be hurt
     b.mod.m_World.named = { 9 }; b.Event("Investigate"); CHECK(s.claims.back() == 9); size_t n = s.claims.size(); b.Event("BodyFound"); CHECK(s.claims.size() == n);
     s.out.clear(); b.Event("Kill"); CHECK(s.out.size() == 1 && b.mod.m_World.noted == 1);
-    b.mod.m_World.partnerKill = true; CHECK(!b.Event("Kill") && s.out.size() == 1); b.mod.m_IgnorePartnerKills = true; CHECK(b.Event("Kill")); b.mod.m_World.partnerKill = false; CHECK(!b.Event("Kill"));
+    b.mod.m_World.partnerKill = true; CHECK(!b.Event("Kill") && s.out.size() == 1); CHECK(b.mod.m_World.noted == 2); b.Event("Pacify"); CHECK(b.mod.m_World.noted == 2); b.mod.m_IgnorePartnerKills = true; CHECK(b.Event("Kill")); b.mod.m_World.partnerKill = false; CHECK(!b.Event("Kill"));
     // Alert levels
     ZKnowledge k; int got = -1; Hooks::ZKnowledge_SetGameTension->orig = [&](ZKnowledge*, EGameTension t) { got = (int)t; };
     auto T = [&](EGameTension t) { return Hooks::ZKnowledge_SetGameTension->Fire(&b.mod, &k, t); };
